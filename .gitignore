@@ -1,0 +1,24 @@
+# .gitignore for PlaceTrack (written by Claude, Anthropic)
+
+# Build output (build.py) and your data
+bin/
+release/
+data/
+
+# Rust (cargo build output)
+src/rust/target/
+src/rust/gen/
+
+# Personal data: never commit
+*.db
+*.db-journal
+
+# Screenshots and editor/OS files
+Screenshot*.png
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Real board designs and order BOMs (company data): kept on disk for the tests, not in the repository
+samples/

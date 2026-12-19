@@ -1,0 +1,924 @@
+//! Every request from the interface comes through `dispatch(name, args)` and returns JSON.
+
+use crate::geom::Imported;
+use crate::{db, ipc2581, pnp, AppState};
+use rusqlite::types::ValueRef;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+type R = Result<Value, String>;
+
+fn e<E: std::fmt::Display>(x: E) -> String {
+    x.to_string()
+}
+fn now() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+fn s(a: &Value, k: &str) -> String {
+    a.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string()
+}
+fn i(a: &Value, k: &str) -> Result<i64, String> {
+    a.get(k).and_then(|v| v.as_i64()).ok_or_else(|| format!("missing '{k}'"))
+}
+fn oi(a: &Value, k: &str) -> Option<i64> {
+    a.get(k).and_then(|v| v.as_i64())
+}
+fn ids(a: &Value, k: &str) -> Vec<i64> {
+    a.get(k).and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default()
+}
+
+/// Run a query and turn every row into a JSON object keyed by column name.
+fn rows<P: rusqlite::Params>(c: &Connection, sql: &str, p: P) -> Result<Vec<Value>, String> {
+    let mut st = c.prepare(sql).map_err(e)?;
+    let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
+    let mut out = vec![];
+    let mut rs = st.query(p).map_err(e)?;
+    while let Some(r) = rs.next().map_err(e)? {
+        let mut m = serde_json::Map::new();
+        for (n, name) in names.iter().enumerate() {
+            let v = match r.get_ref(n).map_err(e)? {
+                ValueRef::Null => Value::Null,
+                ValueRef::Integer(x) => json!(x),
+                ValueRef::Real(x) => json!(x),
+                ValueRef::Text(t) => json!(String::from_utf8_lossy(t)),
+                ValueRef::Blob(_) => Value::Null,
+            };
+            m.insert(name.clone(), v);
+        }
+        out.push(Value::Object(m));
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- settings (per PC)
+
+/// Per-PC settings (who sits at this PC, which database, personal preferences), kept in
+/// %APPDATA%\PlaceTrack\settings.json because the database itself may be shared by several PCs.
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct Settings {
+    pub db_path: Option<String>,
+    pub user: Option<i64>,
+    #[serde(default)]
+    pub prefs: Value,
+}
+
+fn app_dir() -> PathBuf {
+    let base = std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
+    base.join("PlaceTrack")
+}
+
+fn exe_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The default data folder, as in Jarvis: in the project's bin\ it is the ..\data folder next to bin\;
+/// a PlaceTrack.exe anywhere else (e.g. on a shared drive) keeps a "data" folder right next to it.
+/// PLACETRACK_DATA points somewhere else.
+pub fn data_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("PLACETRACK_DATA") {
+        if !d.is_empty() {
+            return PathBuf::from(d);
+        }
+    }
+    let dir = exe_dir();
+    let in_bin = dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin"));
+    if in_bin { dir.parent().unwrap_or(&dir).join("data") } else { dir.join("data") }
+}
+
+pub fn default_db() -> PathBuf {
+    data_dir().join("placetrack.db")
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        std::fs::read_to_string(app_dir().join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+    pub fn save(&self) {
+        let _ = std::fs::create_dir_all(app_dir());
+        let _ = std::fs::write(app_dir().join("settings.json"), serde_json::to_string_pretty(self).unwrap_or_default());
+    }
+    pub fn db_path(&self) -> PathBuf {
+        match &self.db_path {
+            Some(p) if !p.is_empty() => PathBuf::from(p),
+            _ => default_db(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- dispatch
+
+pub fn dispatch(st: &AppState, name: &str, a: &Value) -> R {
+    match name {
+        "settings" => {
+            let set = st.settings.lock().unwrap().clone();
+            let conn = st.conn.lock().unwrap();
+            let err = st.db_error.lock().unwrap().clone();
+            Ok(json!({
+                "db_path": set.db_path().display().to_string(),
+                "db_default": default_db().display().to_string(),
+                "is_default": set.db_path() == default_db(),
+                "user": set.user,
+                "prefs": if set.prefs.is_object() { set.prefs.clone() } else { json!({}) },
+                "db_ok": conn.is_some(),
+                "db_error": err,
+                "version": env!("CARGO_PKG_VERSION"),
+                "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+                "settings_file": app_dir().join("settings.json").display().to_string(),
+            }))
+        }
+        "prefs_set" => {
+            let mut set = st.settings.lock().unwrap();
+            if !set.prefs.is_object() {
+                set.prefs = json!({});
+            }
+            if let (Some(cur), Some(new)) = (set.prefs.as_object_mut(), a.get("prefs").and_then(|v| v.as_object())) {
+                for (k, v) in new {
+                    cur.insert(k.clone(), v.clone());
+                }
+            }
+            set.save();
+            Ok(set.prefs.clone())
+        }
+        "db_open" | "db_new" | "db_default" => {
+            let picked = match name {
+                "db_default" => Some(default_db()),
+                "db_open" => rfd::FileDialog::new().add_filter("PlaceTrack database", &["db", "sqlite"]).pick_file(),
+                _ => rfd::FileDialog::new().add_filter("PlaceTrack database", &["db", "sqlite"]).set_file_name("placetrack.db").save_file(),
+            };
+            let Some(p) = picked else { return Ok(Value::Null) };
+            match db::open(&p) {
+                Ok(c) => {
+                    *st.conn.lock().unwrap() = Some(c);
+                    *st.db_error.lock().unwrap() = None;
+                    let mut set = st.settings.lock().unwrap();
+                    let changed = set.db_path() != p;
+                    set.db_path = if p == default_db() { None } else { Some(p.display().to_string()) };
+                    if changed {
+                        set.user = None; // people are stored per database
+                    }
+                    set.save();
+                    Ok(json!(p.display().to_string()))
+                }
+                Err(err) => Err(err),
+            }
+        }
+        "open_folder" => {
+            let what = s(a, "what");
+            let path = match what.as_str() {
+                "data" => st.settings.lock().unwrap().db_path().parent().map(PathBuf::from).unwrap_or_else(data_dir),
+                _ => exe_dir(),
+            };
+            let _ = std::fs::create_dir_all(&path);
+            std::process::Command::new("explorer").arg(&path).spawn().map_err(e)?;
+            Ok(Value::Null)
+        }
+        "me_set" => {
+            let mut set = st.settings.lock().unwrap();
+            set.user = oi(a, "id");
+            set.save();
+            Ok(Value::Null)
+        }
+        "pick_file" => {
+            let title = s(a, "title");
+            let mut dlg = rfd::FileDialog::new();
+            if !title.is_empty() {
+                dlg = dlg.set_title(&title);
+            }
+            if let Some(f) = a.get("filters").and_then(|f| f.as_array()) {
+                for flt in f {
+                    let n = flt.get("name").and_then(|v| v.as_str()).unwrap_or("Files");
+                    let exts: Vec<&str> = flt.get("ext").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+                    dlg = dlg.add_filter(n, &exts);
+                }
+            }
+            Ok(dlg.pick_file().map(|p| json!(p.display().to_string())).unwrap_or(Value::Null))
+        }
+        _ => {
+            let me = st.settings.lock().unwrap().user;
+            let mut guard = st.conn.lock().unwrap();
+            let c = guard.as_mut().ok_or("The database is not open. Choose a database in Settings.")?;
+            with_db(c, me, name, a)
+        }
+    }
+}
+
+fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
+    match name {
+        "poll" => Ok(json!(c.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).map_err(e)?)),
+
+        // ------------------------------------------------ people
+        "users" => Ok(json!(rows(c, "SELECT id, name, color, active FROM users ORDER BY active DESC, name COLLATE NOCASE", [])?)),
+        "user_add" => {
+            let n = s(a, "name");
+            if n.is_empty() {
+                return Err("Please enter a name".into());
+            }
+            let color = if s(a, "color").is_empty() { "#4f9cf9".to_string() } else { s(a, "color") };
+            c.execute("INSERT INTO users(name, color) VALUES(?1, ?2)", params![n, color]).map_err(|err| {
+                if err.to_string().contains("UNIQUE") { format!("'{n}' already exists") } else { err.to_string() }
+            })?;
+            Ok(json!(c.last_insert_rowid()))
+        }
+        "user_update" => {
+            let id = i(a, "id")?;
+            c.execute(
+                "UPDATE users SET name = COALESCE(NULLIF(?2, ''), name), color = COALESCE(NULLIF(?3, ''), color), active = COALESCE(?4, active) WHERE id = ?1",
+                params![id, s(a, "name"), s(a, "color"), a.get("active").and_then(|v| v.as_bool()).map(|b| b as i64)],
+            )
+            .map_err(e)?;
+            Ok(Value::Null)
+        }
+
+        // ------------------------------------------------ projects
+        "projects" => Ok(json!(rows(
+            c,
+            "SELECT p.id, p.folder_id, p.sort, p.name, p.board_name, p.revision, p.state, p.target_date, p.notes, p.created, p.started, p.finished, p.source_kind,
+               (SELECT COUNT(*) FROM parts WHERE project_id = p.id AND dnp = 0) AS nparts,
+               (SELECT COUNT(*) FROM parts WHERE project_id = p.id AND dnp = 0 AND side = 1) AS nbottom,
+               (SELECT COUNT(*) FROM placements pl JOIN boards b ON b.id = pl.board_id JOIN parts pa ON pa.id = pl.part_id
+                  WHERE b.project_id = p.id AND pl.status = 'placed' AND pa.dnp = 0 AND pa.side = 1) AS nplaced_bottom,
+               (SELECT COUNT(*) FROM lines WHERE project_id = p.id) AS nlines,
+               (SELECT COUNT(*) FROM boards WHERE project_id = p.id) AS nboards,
+               (SELECT COUNT(*) FROM placements pl JOIN boards b ON b.id = pl.board_id JOIN parts pa ON pa.id = pl.part_id
+                  WHERE b.project_id = p.id AND pl.status = 'placed' AND pa.dnp = 0) AS nplaced,
+               (SELECT COUNT(*) FROM placements pl JOIN boards b ON b.id = pl.board_id WHERE b.project_id = p.id AND pl.status = 'problem') AS nproblem,
+               (SELECT GROUP_CONCAT(DISTINCT assignee) FROM lines WHERE project_id = p.id AND assignee IS NOT NULL) AS assignees
+             FROM projects p ORDER BY p.sort, COALESCE(NULLIF(p.target_date, ''), '9999'), p.id DESC",
+            []
+        )?)),
+        // ------------------------------------------------ projects (folders): each holds boards, versions and assemblies
+        "folders" => Ok(json!(rows(c, "SELECT id, name, color, notes, sort, created FROM folders ORDER BY sort, name COLLATE NOCASE", [])?)),
+        "folder_add" => {
+            let id = folder_id(c, &s(a, "name"), Some(&s(a, "color")))?;
+            Ok(json!(id))
+        }
+        "folder_update" => {
+            let n = s(a, "name");
+            if n.is_empty() {
+                return Err("The project needs a name".into());
+            }
+            c.execute(
+                "UPDATE folders SET name = ?2, color = ?3, notes = ?4 WHERE id = ?1",
+                params![i(a, "id")?, n, s(a, "color"), a.get("notes").and_then(|v| v.as_str()).unwrap_or("")],
+            )
+            .map_err(|err| if err.to_string().contains("UNIQUE") { "A project with this name already exists".to_string() } else { err.to_string() })?;
+            Ok(Value::Null)
+        }
+        "folder_delete" => {
+            let id = i(a, "id")?;
+            c.execute("UPDATE projects SET folder_id = NULL WHERE folder_id = ?1", [id]).map_err(e)?;
+            c.execute("DELETE FROM folders WHERE id = ?1", [id]).map_err(e)?;
+            Ok(Value::Null)
+        }
+        "folder_order" | "project_order" => {
+            let table = if name == "folder_order" { "folders" } else { "projects" };
+            let ids: Vec<i64> = a.get("ids").and_then(|v| v.as_array()).map(|v| v.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+            let tx = c.transaction().map_err(e)?;
+            for (k, id) in ids.iter().enumerate() {
+                tx.execute(&format!("UPDATE {table} SET sort = ?2 WHERE id = ?1"), params![id, k as i64]).map_err(e)?;
+            }
+            tx.commit().map_err(e)?;
+            Ok(Value::Null)
+        }
+        "project_move" => {
+            let id = i(a, "id")?;
+            let f = oi(a, "folder_id");
+            c.execute("UPDATE projects SET folder_id = ?2 WHERE id = ?1", params![id, f]).map_err(e)?;
+            let fname: String = match f {
+                Some(f) => c.query_row("SELECT name FROM folders WHERE id = ?1", [f], |r| r.get(0)).map_err(e)?,
+                None => "no project".into(),
+            };
+            log(c, id, None, me, "move", &format!("moved to {fname}"))?;
+            Ok(Value::Null)
+        }
+        // ------------------------------------------------ shared settings (the same for every PC on this database)
+        "config" => {
+            let mut m = serde_json::Map::new();
+            for r in rows(c, "SELECT key, value FROM config", [])? {
+                let v: Value = serde_json::from_str(r["value"].as_str().unwrap_or("null")).unwrap_or(Value::Null);
+                m.insert(r["key"].as_str().unwrap_or("").to_string(), v);
+            }
+            Ok(Value::Object(m))
+        }
+        "config_set" => {
+            if let Some(o) = a.get("values").and_then(|v| v.as_object()) {
+                for (k, v) in o {
+                    c.execute("INSERT OR REPLACE INTO config(key, value) VALUES(?1, ?2)", params![k, v.to_string()]).map_err(e)?;
+                }
+            }
+            Ok(Value::Null)
+        }
+
+        // ------------------------------------------------ import: IPC-2581 (drawing) + order BOM (assembly list)
+        "import_project" => {
+            let ipc = s(a, "ipc");
+            let pnp_file = s(a, "pnp");
+            let bom = s(a, "bom");
+            let (mut im, source, kind) = if !ipc.is_empty() {
+                let text = pnp::read_text(&ipc)?;
+                let stem = std::path::Path::new(&ipc).file_stem().and_then(|s| s.to_str()).unwrap_or("Board").to_string();
+                (ipc2581::parse(&text, &stem)?, ipc, "ipc2581")
+            } else if !pnp_file.is_empty() {
+                (pnp::import(&pnp_file, None)?, pnp_file, "pnp")
+            } else {
+                return Err("Choose the IPC-2581 file (or a Pick and Place file)".into());
+            };
+            if !bom.is_empty() {
+                im.bom = pnp::parse_order_bom(&bom)?;
+            }
+            let check = compare(&im);
+            let sides = side_diff(&im);
+            let board_name = if s(a, "board_name").is_empty() { im.name.clone() } else { s(a, "board_name") };
+            let n = s(a, "name");
+            im.name = if n.is_empty() { board_name.clone() } else { n };
+            let count = oi(a, "assemblies").unwrap_or(1).clamp(1, 500);
+            let id = create_project(c, me, im, &source, kind, &bom)?;
+            c.execute("UPDATE projects SET board_name = ?2, revision = ?3 WHERE id = ?1", params![id, board_name, s(a, "revision")]).map_err(e)?;
+            let folder = match oi(a, "folder_id") {
+                Some(f) => Some(f),
+                None if !s(a, "folder").is_empty() => Some(folder_id(c, &s(a, "folder"), None)?),
+                None => None,
+            };
+            c.execute("UPDATE projects SET folder_id = ?2 WHERE id = ?1", params![id, folder]).map_err(e)?;
+            let ts = now();
+            for k in 2..=count {
+                c.execute("INSERT INTO boards(project_id, serial, created) VALUES(?1, ?2, ?3)", params![id, format!("Assembly {k}"), ts]).map_err(e)?;
+            }
+            Ok(json!({ "id": id, "missing": check.0, "extra": check.1, "sides": sides }))
+        }
+        "bom_check" => {
+            // what an import would find, before anything is saved
+            let ipc = s(a, "ipc");
+            let bom = s(a, "bom");
+            let im = if !ipc.is_empty() {
+                ipc2581::parse(&pnp::read_text(&ipc)?, "Board")?
+            } else {
+                pnp::import(&s(a, "pnp"), None)?
+            };
+            let lines = if bom.is_empty() { im.bom.clone() } else { pnp::parse_order_bom(&bom)? };
+            let im = Imported { bom: lines, ..im };
+            let (missing, extra) = compare(&im);
+            let sides = side_diff(&im);
+            Ok(json!({ "name": im.name, "parts": im.board.parts.len(), "lines": im.bom.len(),
+                "top": im.board.parts.iter().filter(|p| p.s == 0).count(), "bottom": im.board.parts.iter().filter(|p| p.s == 1).count(),
+                "missing": missing, "extra": extra, "sides": sides }))
+        }
+        "bom_replace" => {
+            // a new version of the order BOM: rows are replaced, placements of the same designators are kept
+            let pid = i(a, "project_id")?;
+            let path = s(a, "path");
+            let bom = pnp::parse_order_bom(&path)?;
+            let state: String = c.query_row("SELECT state FROM projects WHERE id = ?1", [pid], |r| r.get(0)).map_err(e)?;
+            if state == "done" {
+                return Err("This project is archived. Reopen it first.".into());
+            }
+            let tx = c.transaction().map_err(e)?;
+            tx.execute("UPDATE parts SET line_id = NULL WHERE project_id = ?1", [pid]).map_err(e)?;
+            tx.execute("DELETE FROM lines WHERE project_id = ?1", [pid]).map_err(e)?;
+            let (line_of, _) = insert_lines(&tx, pid, &bom)?;
+            let existing: HashMap<String, i64> = rows(&tx, "SELECT id, refdes FROM parts WHERE project_id = ?1", [pid])?
+                .into_iter()
+                .map(|r| (r["refdes"].as_str().unwrap_or("").to_uppercase(), r["id"].as_i64().unwrap_or(0)))
+                .collect();
+            for (r, part) in &existing {
+                match line_of.get(r) {
+                    Some(l) => tx.execute("UPDATE parts SET line_id = ?1, dnp = 0 WHERE id = ?2", params![l, part]).map_err(e)?,
+                    None => tx.execute("UPDATE parts SET dnp = 1 WHERE id = ?1", [part]).map_err(e)?,
+                };
+            }
+            for l in &bom {
+                for r in &l.refs {
+                    if !existing.contains_key(&r.to_uppercase()) {
+                        tx.execute("INSERT INTO parts(project_id, line_id, refdes, side, dnp) VALUES(?1, ?2, ?3, ?4, 0)", params![pid, line_of[&r.to_uppercase()], r, side_from_layer(&l.layer)]).map_err(e)?;
+                    }
+                }
+            }
+            tx.execute("UPDATE projects SET bom_file = ?2 WHERE id = ?1", params![pid, path]).map_err(e)?;
+            let file = std::path::Path::new(&path).file_name().and_then(|f| f.to_str()).unwrap_or("").to_string();
+            log(&tx, pid, None, me, "import", &format!("new BOM {file}: {} rows", bom.len()))?;
+            tx.commit().map_err(e)?;
+            Ok(Value::Null)
+        }
+        "project" => {
+            let id = i(a, "id")?;
+            let p = rows(c, "SELECT * FROM projects WHERE id = ?1", [id])?.into_iter().next().ok_or("This project no longer exists")?;
+            let geometry: String = c.query_row("SELECT json FROM geometry WHERE project_id = ?1", [id], |r| r.get(0)).optional().map_err(e)?.unwrap_or_else(|| "null".into());
+            let geometry: Value = serde_json::from_str(&geometry).unwrap_or(Value::Null);
+            Ok(json!({
+                "project": p,
+                "lines": rows(c, "SELECT id, row_no AS row, part_key, value, description, part_number, footprint, assignee, qty, layer, notes, order_pn, info FROM lines WHERE project_id = ?1 ORDER BY row_no", [id])?,
+                "parts": rows(c, "SELECT id, line_id, refdes, side, dnp FROM parts WHERE project_id = ?1 ORDER BY id", [id])?,
+                "boards": rows(c, "SELECT id, serial, created FROM boards WHERE project_id = ?1 ORDER BY id", [id])?,
+                "geometry": geometry,
+            }))
+        }
+        "thumb" => {
+            // a light version of the board for the dashboard: outline and part boxes only
+            let id = i(a, "id")?;
+            let g: Option<String> = c.query_row("SELECT json FROM geometry WHERE project_id = ?1", [id], |r| r.get(0)).optional().map_err(e)?;
+            let g: Value = g.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            let parts: Vec<Value> = g["parts"]
+                .as_array()
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|p| {
+                            let o = p["o"].as_array()?;
+                            let xs: Vec<f64> = o.iter().filter_map(|q| q[0].as_f64()).collect();
+                            let ys: Vec<f64> = o.iter().filter_map(|q| q[1].as_f64()).collect();
+                            let mn = |v: &[f64]| v.iter().cloned().fold(f64::INFINITY, f64::min);
+                            let mx = |v: &[f64]| v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                            Some(json!([p["r"], p["s"], mn(&xs), mn(&ys), mx(&xs), mx(&ys)]))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(json!({ "bbox": g["bbox"], "outline": g["outline"], "parts": parts }))
+        }
+        "project_update" => {
+            let id = i(a, "id")?;
+            let n = s(a, "name");
+            if n.is_empty() {
+                return Err("The project needs a name".into());
+            }
+            c.execute(
+                "UPDATE projects SET name = ?2, revision = ?3, target_date = ?4, notes = ?5, board_name = ?6 WHERE id = ?1",
+                params![id, n, s(a, "revision"), s(a, "target_date"), a.get("notes").and_then(|v| v.as_str()).unwrap_or(""), s(a, "board_name")],
+            )
+            .map_err(e)?;
+            Ok(Value::Null)
+        }
+        "project_state" => {
+            let id = i(a, "id")?;
+            let state = s(a, "state");
+            let sql = match state.as_str() {
+                "planned" => "UPDATE projects SET state = 'planned' WHERE id = ?1",
+                "assembly" => "UPDATE projects SET state = 'assembly', started = COALESCE(started, ?2), finished = NULL WHERE id = ?1",
+                "done" => "UPDATE projects SET state = 'done', finished = ?2 WHERE id = ?1",
+                _ => return Err("Unknown state".into()),
+            };
+            if state == "planned" {
+                c.execute(sql, params![id]).map_err(e)?;
+            } else {
+                c.execute(sql, params![id, now()]).map_err(e)?;
+            }
+            log(c, id, None, me, "state", &state)?;
+            Ok(Value::Null)
+        }
+        "project_delete" => {
+            c.execute("DELETE FROM projects WHERE id = ?1", [i(a, "id")?]).map_err(e)?;
+            Ok(Value::Null)
+        }
+
+        // ------------------------------------------------ planning
+        "assign" => {
+            let pid = i(a, "project_id")?;
+            let line_ids = ids(a, "line_ids");
+            let user = oi(a, "user_id");
+            let tx = c.transaction().map_err(e)?;
+            let mut rows_done = vec![];
+            for l in &line_ids {
+                tx.execute("UPDATE lines SET assignee = ?1 WHERE id = ?2 AND project_id = ?3", params![user, l, pid]).map_err(e)?;
+                if let Some(r) = tx.query_row("SELECT row_no FROM lines WHERE id = ?1", [l], |r| r.get::<_, i64>(0)).optional().map_err(e)? {
+                    rows_done.push(r);
+                }
+            }
+            let who: String = match user {
+                Some(u) => tx.query_row("SELECT name FROM users WHERE id = ?1", [u], |r| r.get(0)).optional().map_err(e)?.unwrap_or_default(),
+                None => "nobody".into(),
+            };
+            rows_done.sort();
+            log(&tx, pid, None, me, "assign", &format!("rows {} → {}", ranges(&rows_done), who))?;
+            tx.commit().map_err(e)?;
+            Ok(Value::Null)
+        }
+        "board_add" => {
+            let pid = i(a, "project_id")?;
+            let serial = s(a, "serial");
+            let serial = if serial.is_empty() {
+                let n: i64 = c.query_row("SELECT COUNT(*) FROM boards WHERE project_id = ?1", [pid], |r| r.get(0)).map_err(e)?;
+                format!("Assembly {}", n + 1)
+            } else {
+                serial
+            };
+            c.execute("INSERT INTO boards(project_id, serial, created) VALUES(?1, ?2, ?3)", params![pid, serial, now()]).map_err(e)?;
+            let id = c.last_insert_rowid();
+            log(c, pid, Some(id), me, "board", &format!("added {serial}"))?;
+            Ok(json!(id))
+        }
+        "board_rename" => {
+            let serial = s(a, "serial");
+            if serial.is_empty() {
+                return Err("Please enter a name or serial number".into());
+            }
+            c.execute("UPDATE boards SET serial = ?2 WHERE id = ?1", params![i(a, "id")?, serial]).map_err(e)?;
+            Ok(Value::Null)
+        }
+        "board_delete" => {
+            let id = i(a, "id")?;
+            let (pid, serial): (i64, String) = c.query_row("SELECT project_id, serial FROM boards WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+            let n: i64 = c.query_row("SELECT COUNT(*) FROM boards WHERE project_id = ?1", [pid], |r| r.get(0)).map_err(e)?;
+            if n <= 1 {
+                return Err("A project needs at least one board".into());
+            }
+            c.execute("DELETE FROM boards WHERE id = ?1", [id]).map_err(e)?;
+            log(c, pid, None, me, "board", &format!("removed {serial}"))?;
+            Ok(Value::Null)
+        }
+
+        // ------------------------------------------------ assembling
+        "placements" => Ok(json!(rows(c, "SELECT part_id, user_id, ts, status, note FROM placements WHERE board_id = ?1", [i(a, "board_id")?])?)),
+        "place" => {
+            let board = i(a, "board_id")?;
+            let status = s(a, "status");
+            if !matches!(status.as_str(), "placed" | "problem" | "clear") {
+                return Err("Unknown status".into());
+            }
+            let me = me.ok_or("Choose who you are first (top right)")?;
+            let (pid, state): (i64, String) = c
+                .query_row("SELECT p.id, p.state FROM boards b JOIN projects p ON p.id = b.project_id WHERE b.id = ?1", [board], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(e)?;
+            if state != "assembly" {
+                return Err("This project is not in assembly. Start the assembly first.".into());
+            }
+            let note = s(a, "note");
+            let ts = now();
+            let tx = c.transaction().map_err(e)?;
+            let mut changed = vec![];
+            for part in ids(a, "part_ids") {
+                let cur: Option<String> = tx.query_row("SELECT status FROM placements WHERE board_id = ?1 AND part_id = ?2", params![board, part], |r| r.get(0)).optional().map_err(e)?;
+                let refdes: String = tx.query_row("SELECT refdes FROM parts WHERE id = ?1 AND project_id = ?2", params![part, pid], |r| r.get(0)).map_err(e)?;
+                if status == "clear" {
+                    if cur.is_some() {
+                        tx.execute("DELETE FROM placements WHERE board_id = ?1 AND part_id = ?2", params![board, part]).map_err(e)?;
+                        changed.push(refdes);
+                    }
+                } else if cur.as_deref() != Some(status.as_str()) || !note.is_empty() {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO placements(board_id, part_id, user_id, ts, status, note) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![board, part, me, ts, status, note],
+                    )
+                    .map_err(e)?;
+                    changed.push(refdes);
+                }
+            }
+            if !changed.is_empty() {
+                let mut detail = changed.join(", ");
+                if !note.is_empty() {
+                    detail = format!("{detail}: {note}");
+                }
+                log(&tx, pid, Some(board), Some(me), &status, &detail)?;
+            }
+            tx.commit().map_err(e)?;
+            Ok(json!(rows(c, "SELECT part_id, user_id, ts, status, note FROM placements WHERE board_id = ?1", [board])?))
+        }
+
+        // ------------------------------------------------ history and reports
+        "history" => Ok(json!(rows(
+            c,
+            "SELECT ev.id, ev.ts, ev.action, ev.detail, ev.user_id, ev.board_id, u.name AS user, b.serial AS board
+             FROM events ev LEFT JOIN users u ON u.id = ev.user_id LEFT JOIN boards b ON b.id = ev.board_id
+             WHERE ev.project_id = ?1 ORDER BY ev.id DESC LIMIT 2000",
+            [i(a, "project_id")?]
+        )?)),
+        "report" => Ok(json!(rows(
+            c,
+            "SELECT pl.board_id, pl.part_id, pl.user_id, pl.ts, pl.status, pl.note FROM placements pl JOIN boards b ON b.id = pl.board_id WHERE b.project_id = ?1",
+            [i(a, "project_id")?]
+        )?)),
+        "export_csv" => {
+            let pid = i(a, "project_id")?;
+            let pname: String = c.query_row("SELECT name FROM projects WHERE id = ?1", [pid], |r| r.get(0)).map_err(e)?;
+            let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{pname} - assembly report.csv")).save_file() else {
+                return Ok(Value::Null);
+            };
+            let data = rows(
+                c,
+                "SELECT b.serial AS board, l.row_no AS row, pa.refdes, l.value, l.description, l.part_number, l.footprint, l.order_pn, l.notes,
+                   CASE pa.side WHEN 1 THEN 'Bottom' ELSE 'Top' END AS side, ua.name AS assigned_to,
+                   CASE WHEN pa.dnp = 1 THEN 'not fitted' ELSE COALESCE(pl.status, 'open') END AS status,
+                   up.name AS placed_by, pl.ts AS time, pl.note
+                 FROM boards b JOIN parts pa ON pa.project_id = b.project_id
+                 LEFT JOIN lines l ON l.id = pa.line_id
+                 LEFT JOIN users ua ON ua.id = l.assignee
+                 LEFT JOIN placements pl ON pl.board_id = b.id AND pl.part_id = pa.id
+                 LEFT JOIN users up ON up.id = pl.user_id
+                 WHERE b.project_id = ?1 ORDER BY b.id, COALESCE(l.row_no, 999999), pa.id",
+                [pid],
+            )?;
+            let cols = ["board", "row", "refdes", "value", "description", "part_number", "footprint", "order_pn", "notes", "side", "assigned_to", "status", "placed_by", "time", "note"];
+            let mut w = csv::Writer::from_path(&path).map_err(e)?;
+            w.write_record(["Board", "Row", "Designator", "Value", "Description", "Part number", "Footprint", "Order number", "BOM notes", "Side", "Assigned to", "Status", "Placed by", "Time", "Note"]).map_err(e)?;
+            for r in &data {
+                let rec: Vec<String> = cols
+                    .iter()
+                    .map(|k| match &r[*k] {
+                        Value::Null => String::new(),
+                        Value::String(s) => s.clone(),
+                        v => v.to_string(),
+                    })
+                    .collect();
+                w.write_record(&rec).map_err(e)?;
+            }
+            w.flush().map_err(e)?;
+            Ok(json!(path.display().to_string()))
+        }
+        _ => Err(format!("Unknown request '{name}'")),
+    }
+}
+
+fn log(c: &Connection, project: i64, board: Option<i64>, user: Option<i64>, action: &str, detail: &str) -> Result<(), String> {
+    let detail: String = detail.chars().take(4000).collect();
+    c.execute(
+        "INSERT INTO events(project_id, board_id, user_id, ts, action, detail) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        params![project, board, user, now(), action, detail],
+    )
+    .map_err(e)?;
+    Ok(())
+}
+
+/// [1,2,3,5,7,8] -> "1–3, 5, 7–8"
+fn ranges(v: &[i64]) -> String {
+    let mut out: Vec<String> = vec![];
+    let mut k = 0;
+    while k < v.len() {
+        let start = v[k];
+        let mut end = start;
+        while k + 1 < v.len() && v[k + 1] == end + 1 {
+            k += 1;
+            end = v[k];
+        }
+        out.push(if start == end { start.to_string() } else { format!("{start}–{end}") });
+        k += 1;
+    }
+    out.join(", ")
+}
+
+/// BOM layer text -> side for parts that have no position ("Bottom" only = bottom, anything else = top).
+fn side_from_layer(layer: &str) -> i64 {
+    let l = layer.to_lowercase();
+    if l.contains("bot") && !l.contains("top") { 1 } else { 0 }
+}
+
+/// Designators in the BOM with no position on the board, and parts on the board that are not in the BOM.
+fn compare(im: &Imported) -> (Vec<String>, Vec<String>) {
+    use std::collections::HashSet;
+    let on_board: HashSet<String> = im.board.parts.iter().map(|p| p.r.to_uppercase()).collect();
+    let in_bom: HashSet<String> = im.bom.iter().flat_map(|l| l.refs.iter().chain(l.dnp.iter())).map(|r| r.to_uppercase()).collect();
+    let mut missing: Vec<String> = im.bom.iter().flat_map(|l| l.refs.iter()).filter(|r| !on_board.contains(&r.to_uppercase())).cloned().collect();
+    let mut extra: Vec<String> = im.board.parts.iter().map(|p| p.r.clone()).filter(|r| !in_bom.contains(&r.to_uppercase())).collect();
+    missing.sort_by_key(|r| crate::geom::ref_key(r));
+    extra.sort_by_key(|r| crate::geom::ref_key(r));
+    (missing, extra)
+}
+
+/// Parts whose side on the board differs from the BOM's Layer column ("Top" only / "Bottom" only).
+fn side_diff(im: &Imported) -> Vec<Value> {
+    let pos: HashMap<String, u8> = im.board.parts.iter().map(|p| (p.r.to_uppercase(), p.s)).collect();
+    let mut out = vec![];
+    for l in &im.bom {
+        let lay = l.layer.to_lowercase();
+        let (top, bot) = (lay.contains("top"), lay.contains("bot"));
+        if top == bot {
+            continue; // empty, or both sides: nothing to compare
+        }
+        for r in &l.refs {
+            if let Some(&s) = pos.get(&r.to_uppercase()) {
+                if (s == 1) != bot {
+                    out.push(json!({ "ref": r, "bom": l.layer, "board": if s == 1 { "Bottom" } else { "Top" } }));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Writes the BOM rows; returns designator (upper case) -> line id for fitted and not-fitted parts.
+fn insert_lines(tx: &Connection, pid: i64, bom: &[crate::geom::BomLine]) -> Result<(HashMap<String, i64>, HashMap<String, i64>), String> {
+    let mut line_of: HashMap<String, i64> = HashMap::new();
+    let mut dnp: HashMap<String, i64> = HashMap::new();
+    for (n, l) in bom.iter().enumerate() {
+        let info = serde_json::to_string(&l.info.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()).map_err(e)?;
+        tx.execute(
+            "INSERT INTO lines(project_id, row_no, part_key, value, description, part_number, footprint, qty, layer, notes, order_pn, info)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![pid, n as i64 + 1, l.key, l.value, l.description, l.part_number, l.footprint, l.qty, l.layer, l.notes, l.order_pn, info],
+        )
+        .map_err(e)?;
+        let lid = tx.last_insert_rowid();
+        for r in &l.refs {
+            line_of.insert(r.to_uppercase(), lid);
+        }
+        for r in &l.dnp {
+            dnp.insert(r.to_uppercase(), lid);
+        }
+    }
+    Ok((line_of, dnp))
+}
+
+/// the project (folder) with this name; made when it does not exist yet
+fn folder_id(c: &Connection, name: &str, color: Option<&str>) -> Result<i64, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("The project needs a name".into());
+    }
+    if let Ok(id) = c.query_row("SELECT id FROM folders WHERE name = ?1", [name], |r| r.get(0)) {
+        return Ok(id);
+    }
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM folders", [], |r| r.get(0)).map_err(e)?;
+    const COLORS: [&str; 8] = ["#4f9cf9", "#f97362", "#2ecc71", "#f5c542", "#b07cf6", "#34d1c4", "#ff8fd0", "#ff9f1c"];
+    let color = color.filter(|c| c.starts_with('#')).unwrap_or(COLORS[n as usize % COLORS.len()]);
+    let sort: i64 = c.query_row("SELECT COALESCE(MAX(sort), -1) + 1 FROM folders", [], |r| r.get(0)).map_err(e)?;
+    c.execute("INSERT INTO folders(name, color, sort, created) VALUES(?1, ?2, ?3, ?4)", params![name, color, sort, now()]).map_err(e)?;
+    Ok(c.last_insert_rowid())
+}
+
+fn create_project(c: &mut Connection, me: Option<i64>, im: Imported, source: &str, kind: &str, bom_file: &str) -> Result<i64, String> {
+    let ts = now();
+    let geometry = serde_json::to_string(&im.board).map_err(e)?;
+    let tx = c.transaction().map_err(e)?;
+    tx.execute(
+        "INSERT INTO projects(name, state, source_file, source_kind, bom_file, created) VALUES(?1, 'planned', ?2, ?3, ?4, ?5)",
+        params![im.name, source, kind, bom_file, ts],
+    )
+    .map_err(e)?;
+    let pid = tx.last_insert_rowid();
+    tx.execute("INSERT INTO geometry(project_id, json) VALUES(?1, ?2)", params![pid, geometry]).map_err(e)?;
+    let (line_of, dnp) = insert_lines(&tx, pid, &im.bom)?;
+
+    let mut on_board = std::collections::HashSet::new();
+    for p in &im.board.parts {
+        let k = p.r.to_uppercase();
+        on_board.insert(k.clone());
+        let (line, is_dnp) = match (line_of.get(&k), dnp.get(&k)) {
+            (Some(l), _) => (Some(*l), 0),
+            (None, Some(l)) => (Some(*l), 1),
+            (None, None) => (None, 1), // on the board but not in the BOM: not fitted
+        };
+        tx.execute("INSERT INTO parts(project_id, line_id, refdes, side, dnp) VALUES(?1, ?2, ?3, ?4, ?5)", params![pid, line, p.r, p.s, is_dnp]).map_err(e)?;
+    }
+    // in the BOM but with no position: keep them so nothing is forgotten
+    for l in &im.bom {
+        for r in &l.refs {
+            if !on_board.contains(&r.to_uppercase()) {
+                tx.execute(
+                    "INSERT INTO parts(project_id, line_id, refdes, side, dnp) VALUES(?1, ?2, ?3, ?4, 0)",
+                    params![pid, line_of[&r.to_uppercase()], r, side_from_layer(&l.layer)],
+                )
+                .map_err(e)?;
+            }
+        }
+    }
+    tx.execute("INSERT INTO boards(project_id, serial, created) VALUES(?1, 'Assembly 1', ?2)", params![pid, ts]).map_err(e)?;
+    let file = |p: &str| std::path::Path::new(p).file_name().and_then(|f| f.to_str()).unwrap_or(p).to_string();
+    let what = if bom_file.is_empty() { file(source) } else { format!("{} + {}", file(source), file(bom_file)) };
+    log(&tx, pid, None, me, "import", &format!("{what}: {} parts, {} BOM rows", im.board.parts.len(), im.bom.len()))?;
+    tx.commit().map_err(e)?;
+    Ok(pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_flow() {
+        let sample = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg");
+        if !std::path::Path::new(sample).exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ah-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut c = db::open(&dir.join("t.db")).unwrap();
+        let call = |c: &mut Connection, me: Option<i64>, n: &str, a: Value| with_db(c, me, n, &a).unwrap_or_else(|err| panic!("{n}: {err}"));
+
+        let sina = call(&mut c, None, "user_add", json!({"name": "Sina", "color": "#4f9cf9"})).as_i64().unwrap();
+        let x = call(&mut c, None, "user_add", json!({"name": "Alex", "color": "#f97362"})).as_i64().unwrap();
+        assert!(with_db(&mut c, None, "user_add", &json!({"name": "sina"})).is_err(), "names are unique");
+
+        let pid = call(&mut c, Some(sina), "import_project", json!({"ipc": sample, "folder": "ADA"}))["id"].as_i64().unwrap();
+        // projects (folders): made by name on import, found again by name, boards move between them
+        let ada = call(&mut c, Some(sina), "folders", json!({}))[0]["id"].as_i64().unwrap();
+        let pid2 = call(&mut c, Some(sina), "import_project", json!({"ipc": sample, "folder": "ada"}))["id"].as_i64().unwrap();
+        let hrt = call(&mut c, Some(sina), "folder_add", json!({"name": "HRT"})).as_i64().unwrap();
+        assert_eq!(call(&mut c, Some(sina), "folders", json!({})).as_array().unwrap().len(), 2);
+        let in_ada = |c: &mut Connection| call(c, Some(sina), "projects", json!({})).as_array().unwrap().iter().filter(|p| p["folder_id"] == json!(ada)).count();
+        assert_eq!(in_ada(&mut c), 2);
+        call(&mut c, Some(sina), "project_move", json!({"id": pid2, "folder_id": hrt}));
+        assert_eq!(in_ada(&mut c), 1);
+        call(&mut c, Some(sina), "folder_order", json!({"ids": [hrt, ada]}));
+        assert_eq!(call(&mut c, Some(sina), "folders", json!({}))[0]["id"], json!(hrt));
+        call(&mut c, Some(sina), "folder_delete", json!({"id": hrt}));
+        assert_eq!(call(&mut c, Some(sina), "projects", json!({})).as_array().unwrap().iter().filter(|p| p["folder_id"].is_null()).count(), 1, "boards of a deleted project stay");
+        call(&mut c, Some(sina), "project_delete", json!({"id": pid2}));
+        let p = call(&mut c, Some(sina), "project", json!({"id": pid}));
+        let lines = p["lines"].as_array().unwrap();
+        let parts = p["parts"].as_array().unwrap();
+        let board = p["boards"][0]["id"].as_i64().unwrap();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(parts.len(), 5);
+
+        // plan: rows 1-2 me, 3-4 Alex
+        let lid = |n: usize| lines[n]["id"].as_i64().unwrap();
+        call(&mut c, Some(sina), "assign", json!({"project_id": pid, "line_ids": [lid(0), lid(1)], "user_id": sina}));
+        call(&mut c, Some(sina), "assign", json!({"project_id": pid, "line_ids": [lid(2), lid(3)], "user_id": x}));
+
+        // placing is refused while planned
+        let pa = parts[0]["id"].as_i64().unwrap();
+        assert!(with_db(&mut c, Some(sina), "place", &json!({"board_id": board, "part_ids": [pa], "status": "placed"})).is_err());
+        call(&mut c, Some(sina), "project_state", json!({"id": pid, "state": "assembly"}));
+        let r = call(&mut c, Some(sina), "place", json!({"board_id": board, "part_ids": [pa], "status": "placed"}));
+        assert_eq!(r.as_array().unwrap().len(), 1);
+        let pb = parts[1]["id"].as_i64().unwrap();
+        call(&mut c, Some(x), "place", json!({"board_id": board, "part_ids": [pb], "status": "problem", "note": "missing"}));
+        let b2 = call(&mut c, Some(sina), "board_add", json!({"project_id": pid, "serial": ""}));
+        assert!(b2.as_i64().is_some());
+
+        let list = call(&mut c, None, "projects", json!({}));
+        println!("{}", serde_json::to_string_pretty(&list[0]).unwrap());
+        assert_eq!(list[0]["nplaced"], 1);
+        assert_eq!(list[0]["nproblem"], 1);
+        assert_eq!(list[0]["nboards"], 2);
+        let hist = call(&mut c, None, "history", json!({"project_id": pid}));
+        for h in hist.as_array().unwrap() {
+            println!("{} {} {} {}", h["ts"], h["user"], h["action"], h["detail"]);
+        }
+        let rep = call(&mut c, None, "report", json!({"project_id": pid}));
+        assert_eq!(rep.as_array().unwrap().len(), 2);
+
+        // dump for the interface preview
+        if let Ok(out) = std::env::var("AH_DUMP") {
+            let users = call(&mut c, None, "users", json!({}));
+            let pl = call(&mut c, None, "placements", json!({"board_id": board}));
+            let p = call(&mut c, None, "project", json!({"id": pid}));
+            std::fs::write(out, serde_json::to_string(&json!({"users": users, "projects": list, "project": p, "placements": pl, "history": hist, "report": rep})).unwrap()).unwrap();
+        }
+        // new project with board name, version and 3 assemblies
+        let r = call(&mut c, Some(sina), "import_project", json!({"ipc": sample, "name": "Order 14", "board_name": "", "revision": "Rev C", "assemblies": 3}));
+        let p3 = call(&mut c, None, "project", json!({"id": r["id"]}));
+        assert_eq!(p3["boards"].as_array().unwrap().len(), 3);
+        assert_eq!(p3["boards"][2]["serial"], "Assembly 3");
+        assert_eq!(p3["project"]["name"], "Order 14");
+        assert_eq!(p3["project"]["revision"], "Rev C");
+        assert!(!p3["project"]["board_name"].as_str().unwrap().is_empty(), "board name defaults to the drawing's name");
+        call(&mut c, None, "project_delete", json!({"id": r["id"]}));
+        call(&mut c, None, "project_delete", json!({"id": pid}));
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM parts", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "delete cascades");
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Preview data for the interface: the ADA sample board (IPC-2581) with its order BOM, 3 assemblies, some
+    /// rows assigned and placed. Only runs with AH_DEMO=<output.json>.
+    #[test]
+    fn demo_dump() {
+        let Ok(out) = std::env::var("AH_DEMO") else { return };
+        let bom_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/BOM_ADA_AT-C-S_LV_full.xlsx");
+        let ipc = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/ADA AT-C-S LV_PCB.cvg");
+        let dir = std::env::temp_dir().join(format!("ah-demo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut c = db::open(&dir.join("t.db")).unwrap();
+        let call = |c: &mut Connection, me: Option<i64>, n: &str, a: Value| with_db(c, me, n, &a).unwrap_or_else(|err| panic!("{n}: {err}"));
+        let sina = call(&mut c, None, "user_add", json!({"name": "Sina", "color": "#4f9cf9"})).as_i64().unwrap();
+        let alex = call(&mut c, None, "user_add", json!({"name": "Alex", "color": "#f97362"})).as_i64().unwrap();
+        let check = call(&mut c, None, "bom_check", json!({"ipc": ipc, "bom": bom_path}));
+        let pid = call(&mut c, Some(sina), "import_project", json!({"ipc": ipc, "bom": bom_path, "folder": "ADA", "name": "ADA order 2027-01", "board_name": "ADA AT-C-S LV", "revision": "Rev A", "assemblies": 3}))["id"].as_i64().unwrap();
+        let p = call(&mut c, None, "project", json!({"id": pid}));
+        let lines = p["lines"].as_array().unwrap().clone();
+        let ids = |a: usize, b: usize| lines[a..b].iter().map(|l| l["id"].as_i64().unwrap()).collect::<Vec<_>>();
+        call(&mut c, Some(sina), "assign", json!({"project_id": pid, "line_ids": ids(0, 20), "user_id": sina}));
+        call(&mut c, Some(sina), "assign", json!({"project_id": pid, "line_ids": ids(20, 40), "user_id": alex}));
+        call(&mut c, Some(sina), "assign", json!({"project_id": pid, "line_ids": ids(40, 61), "user_id": sina}));
+        call(&mut c, Some(sina), "project_state", json!({"id": pid, "state": "assembly"}));
+        let board_id = p["boards"][0]["id"].as_i64().unwrap();
+        let parts = p["parts"].as_array().unwrap();
+        let of_line = |li: usize| parts.iter().filter(|q| q["line_id"] == lines[li]["id"] && q["side"] == 0).map(|q| q["id"].as_i64().unwrap()).collect::<Vec<_>>();
+        for li in 0..6 {
+            call(&mut c, Some(sina), "place", json!({"board_id": board_id, "part_ids": of_line(li), "status": "placed"}));
+        }
+        call(&mut c, Some(alex), "place", json!({"board_id": board_id, "part_ids": of_line(21), "status": "placed"}));
+        call(&mut c, Some(alex), "place", json!({"board_id": board_id, "part_ids": [of_line(23)[0]], "status": "problem", "note": "pin 3 bent"}));
+        // a planned and an archived project for the home page
+        let pl = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg")}))["id"].as_i64().unwrap();
+        call(&mut c, Some(sina), "project_update", json!({"id": pl, "name": "Adaptor", "revision": "Rev B", "target_date": "2027-01-15", "notes": ""}));
+        let old = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg")}))["id"].as_i64().unwrap();
+        call(&mut c, Some(sina), "project_update", json!({"id": old, "name": "Adaptor", "revision": "Rev A", "target_date": "", "notes": ""}));
+        call(&mut c, Some(sina), "project_state", json!({"id": old, "state": "assembly"}));
+        call(&mut c, Some(sina), "project_state", json!({"id": old, "state": "done"}));
+        let dump = json!({
+            "users": call(&mut c, None, "users", json!({})),
+            "projects": call(&mut c, None, "projects", json!({})),
+            "project": call(&mut c, None, "project", json!({"id": pid})),
+            "placements": call(&mut c, None, "placements", json!({"board_id": board_id})),
+            "history": call(&mut c, None, "history", json!({"project_id": pid})),
+            "report": call(&mut c, None, "report", json!({"project_id": pid})),
+            "check": check,
+        });
+        std::fs::write(out, serde_json::to_string(&dump).unwrap()).unwrap();
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

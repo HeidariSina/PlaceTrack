@@ -1,0 +1,28 @@
+[package]
+name = "placetrack"
+version = "0.2.3"
+description = "PlaceTrack: find, plan and track hand assembly of PCB parts"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = "0.4"
+roxmltree = "0.20"
+csv = "1"
+calamine = "0.40"
+rfd = "0.15"
+
+[features]
+# the interface is built into the exe (without this, Tauri would look for a dev server)
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = 3
+
