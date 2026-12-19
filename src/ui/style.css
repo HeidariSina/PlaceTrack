@@ -105,6 +105,9 @@ label { color: var(--dim); }
 .seg button { border-radius: 0; margin-left: -1px; padding: 5px 12px; }
 .seg button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
 .seg button:last-child { border-radius: 0 6px 6px 0; }
+.seg button { position: relative; }
+.seg button:hover { z-index: 1; }
+.seg button.on { z-index: 2; }
 .sw { display: flex; gap: 10px; align-items: flex-start; color: var(--text); cursor: pointer; padding: 3px 0; }
 .sw input { margin-top: 3px; }
 .kv { display: grid; grid-template-columns: 160px 1fr; gap: 6px 12px; font-size: 13px; }

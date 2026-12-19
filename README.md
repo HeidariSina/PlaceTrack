@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.2.3** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.2.4** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -126,6 +126,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.2.4 | 2026-12-19 | The selected button in a button group (Settings, board filter) shows its full border |
 | 0.2.3 | 2026-12-19 | Add a board straight into a project: ＋ Board on the project card, or drop the BOM and IPC-2581 files on the card; a new board always needs a project |
 | 0.2.2 | 2026-12-19 | BOM notes no longer shown (assembly screen and plan table): the order BOM was already checked, only the components matter |
 | 0.2.1 | 2026-12-19 | Projects page first: project cards (ADA, HRT, …) you drag to reorder, each holding boards of any version and number of assemblies; drag boards between projects; breadcrumbs; optional label per board |
