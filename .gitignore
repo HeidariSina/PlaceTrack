@@ -3,6 +3,7 @@
 # Build output (build.py) and your data
 bin/
 release/
+DB/
 data/
 
 # Rust (cargo build output)

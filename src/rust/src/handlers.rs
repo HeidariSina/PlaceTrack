@@ -55,8 +55,8 @@ fn rows<P: rusqlite::Params>(c: &Connection, sql: &str, p: P) -> Result<Vec<Valu
 
 // ---------------------------------------------------------------- settings (per PC)
 
-/// Per-PC settings (who sits at this PC, which database, personal preferences), kept in
-/// %APPDATA%\PlaceTrack\settings.json because the database itself may be shared by several PCs.
+/// Per-PC settings (who sits at this PC, which database, personal preferences). They live in
+/// DB\settings.db, next to DB\projects.db; the projects database may also be one on a shared folder.
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Settings {
     pub db_path: Option<String>,
@@ -65,18 +65,12 @@ pub struct Settings {
     pub prefs: Value,
 }
 
-fn app_dir() -> PathBuf {
-    let base = std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
-    base.join("PlaceTrack")
-}
-
 fn exe_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The default data folder, as in Jarvis: in the project's bin\ it is the ..\data folder next to bin\;
-/// a PlaceTrack.exe anywhere else (e.g. on a shared drive) keeps a "data" folder right next to it.
-/// PLACETRACK_DATA points somewhere else.
+/// The DB folder: in the project's bin\ it is the ..\DB folder next to bin\; a PlaceTrack.exe anywhere else
+/// (e.g. on a shared drive) keeps a "DB" folder right next to it. PLACETRACK_DATA points somewhere else.
 pub fn data_dir() -> PathBuf {
     if let Ok(d) = std::env::var("PLACETRACK_DATA") {
         if !d.is_empty() {
@@ -85,20 +79,77 @@ pub fn data_dir() -> PathBuf {
     }
     let dir = exe_dir();
     let in_bin = dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin"));
-    if in_bin { dir.parent().unwrap_or(&dir).join("data") } else { dir.join("data") }
+    if in_bin { dir.parent().unwrap_or(&dir).join("DB") } else { dir.join("DB") }
 }
 
+/// boards, BOM rows, who placed what …
 pub fn default_db() -> PathBuf {
-    data_dir().join("placetrack.db")
+    data_dir().join("projects.db")
+}
+
+/// this PC's settings
+pub fn settings_db() -> PathBuf {
+    data_dir().join("settings.db")
+}
+
+fn open_settings() -> Option<Connection> {
+    let path = settings_db();
+    let _ = std::fs::create_dir_all(path.parent()?);
+    let c = Connection::open(&path).ok()?;
+    c.execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);").ok()?;
+    Some(c)
+}
+
+/// Before 0.3.0 the projects were in data\placetrack.db and the settings in %APPDATA%\PlaceTrack\settings.json:
+/// move them into the DB folder (once).
+pub fn migrate_old_locations() {
+    let dir = data_dir();
+    let old_dir = dir.parent().map(|p| p.join("data")).filter(|_| dir.file_name().is_some_and(|n| n == "DB"));
+    if let Some(old) = old_dir {
+        let old_db = old.join("placetrack.db");
+        if old_db.exists() && !default_db().exists() {
+            let _ = std::fs::create_dir_all(&dir);
+            if std::fs::rename(&old_db, default_db()).is_ok() {
+                let _ = std::fs::remove_file(old.join("placetrack.db-journal"));
+                let _ = std::fs::remove_dir(&old); // only when empty
+            }
+        }
+    }
+    let appdata = std::env::var("APPDATA").map(|a| PathBuf::from(a).join("PlaceTrack")).ok();
+    if let Some(app) = appdata {
+        let json = app.join("settings.json");
+        if json.exists() && !settings_db().exists() {
+            if let Some(mut set) = std::fs::read_to_string(&json).ok().and_then(|t| serde_json::from_str::<Settings>(&t).ok()) {
+                // the old default database was moved above
+                if set.db_path.as_deref().is_some_and(|p| p.to_lowercase().replace('/', "\\").ends_with("\\data\\placetrack.db")) {
+                    set.db_path = None;
+                }
+                set.save();
+            }
+        }
+        if settings_db().exists() {
+            let _ = std::fs::remove_file(&json);
+            let _ = std::fs::remove_dir(&app); // only when empty
+        }
+    }
 }
 
 impl Settings {
     pub fn load() -> Settings {
-        std::fs::read_to_string(app_dir().join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let Some(c) = open_settings() else { return Settings::default() };
+        let get = |k: &str| c.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| r.get::<_, String>(0)).ok();
+        Settings {
+            db_path: get("db_path").filter(|p| !p.is_empty()),
+            user: get("user").and_then(|u| u.parse().ok()),
+            prefs: get("prefs").and_then(|p| serde_json::from_str(&p).ok()).unwrap_or(Value::Null),
+        }
     }
     pub fn save(&self) {
-        let _ = std::fs::create_dir_all(app_dir());
-        let _ = std::fs::write(app_dir().join("settings.json"), serde_json::to_string_pretty(self).unwrap_or_default());
+        let Some(c) = open_settings() else { return };
+        let put = |k: &str, v: String| c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?1, ?2)", params![k, v]);
+        let _ = put("db_path", self.db_path.clone().unwrap_or_default());
+        let _ = put("user", self.user.map(|u| u.to_string()).unwrap_or_default());
+        let _ = put("prefs", if self.prefs.is_null() { "{}".into() } else { self.prefs.to_string() });
     }
     pub fn db_path(&self) -> PathBuf {
         match &self.db_path {
@@ -126,7 +177,7 @@ pub fn dispatch(st: &AppState, name: &str, a: &Value) -> R {
                 "db_error": err,
                 "version": env!("CARGO_PKG_VERSION"),
                 "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
-                "settings_file": app_dir().join("settings.json").display().to_string(),
+                "settings_file": settings_db().display().to_string(),
             }))
         }
         "prefs_set" => {
@@ -781,6 +832,37 @@ fn create_project(c: &mut Connection, me: Option<i64>, im: Imported, source: &st
 
 #[cfg(test)]
 mod tests {
+
+    /// old data\placetrack.db and %APPDATA%\PlaceTrack\settings.json move into DB\projects.db and DB\settings.db
+    #[test]
+    fn moves_old_data_into_db_folder() {
+        let root = std::env::temp_dir().join(format!("placetrack-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(root.join("appdata/PlaceTrack")).unwrap();
+        std::fs::write(root.join("data/placetrack.db"), b"x").unwrap();
+        let old = root.join("data/placetrack.db").display().to_string();
+        std::fs::write(root.join("appdata/PlaceTrack/settings.json"), json!({"db_path": old, "user": 3, "prefs": {"labels": false}}).to_string()).unwrap();
+        std::env::set_var("PLACETRACK_DATA", root.join("DB"));
+        std::env::set_var("APPDATA", root.join("appdata"));
+
+        migrate_old_locations();
+        assert!(root.join("DB/projects.db").exists() && !root.join("data").exists(), "projects moved, old folder gone");
+        assert!(!root.join("appdata/PlaceTrack").exists(), "old settings folder gone");
+        let set = Settings::load();
+        assert_eq!(set.user, Some(3));
+        assert_eq!(set.db_path, None, "the old default now means the new default");
+        assert_eq!(set.db_path(), root.join("DB/projects.db"));
+        assert_eq!(set.prefs["labels"], json!(false));
+
+        let mut set = set;
+        set.db_path = Some("Z:\\shared\\projects.db".into());
+        set.save();
+        assert_eq!(Settings::load().db_path.as_deref(), Some("Z:\\shared\\projects.db"));
+        migrate_old_locations(); // a second start changes nothing
+        assert_eq!(Settings::load().user, Some(3));
+        let _ = std::fs::remove_dir_all(&root);
+    }
     use super::*;
 
     #[test]

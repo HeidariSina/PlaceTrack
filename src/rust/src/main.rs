@@ -26,6 +26,7 @@ fn drop_js(kind: &str, paths: &[std::path::PathBuf], x: f64, y: f64) -> String {
 }
 
 fn main() {
+    handlers::migrate_old_locations();
     let settings = handlers::Settings::load();
     let (conn, err) = match db::open(&settings.db_path()) {
         Ok(c) => (Some(c), None),

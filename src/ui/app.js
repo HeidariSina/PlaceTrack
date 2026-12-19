@@ -1458,7 +1458,7 @@ function renderSettings() {
     <section class="box"><h3>Database</h3>
       <div class="mono dim" style="word-break:break-all;font-size:12.5px">${esc(st.db_path)}${st.is_default ? ' <span class="faint">(default)</span>' : ''}</div>
       <div class="hint">To work together, put the database on a shared network folder and open the same file on every PC.
-        Or put PlaceTrack.exe itself on the shared drive: it then keeps its data folder right next to it.</div>
+        Or put PlaceTrack.exe itself on the shared drive: it then keeps its DB folder right next to it.</div>
       <div class="field-row" style="flex-wrap:wrap"><button id="dbOpen">Open existing…</button><button id="dbNew">Create new…</button>
         ${st.is_default ? '' : '<button id="dbDef">Use the default</button>'}<button id="dbFolder">Show in Explorer</button></div>
     </section>

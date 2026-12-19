@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.2.4** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.3.0** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -82,16 +82,16 @@ and the IPC-2581 file.
 
 ## Your data
 
-Like Jarvis, the data lives in its own folder, `data/`, next to `bin/`:
+Like Jarvis, the data lives in its own folder, `DB/`, next to `bin/`, as two databases:
 
 | File | Contents |
 |---|---|
-| `data/placetrack.db` | Projects, BOM rows, parts, boards, who placed what, history, people, shared rules |
-| `%APPDATA%\PlaceTrack\settings.json` | This PC only: who you are, which database, your preferences |
+| `DB/projects.db` | Projects, boards, BOM rows, parts, assemblies, who placed what, history, people, shared rules |
+| `DB/settings.db` | This PC only: who you are, which projects database, your preferences |
 
-A `PlaceTrack.exe` copied anywhere else (for example onto a shared drive) keeps its own `data` folder right next
+A `PlaceTrack.exe` copied anywhere else (for example onto a shared drive) keeps its own `DB` folder right next
 to it, so the whole team can start it from the share and work on the same projects. Or keep the exe local and
-point **Settings → Database** at a `.db` file on a network folder. The database is written in a way that is safe
+point **Settings → Database** at a `projects.db` on a network folder (the settings stay on each PC). The database is written in a way that is safe
 on a network share, and changes from other PCs show up within a few seconds.
 
 ## Build
@@ -126,6 +126,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.3.0 | 2026-12-19 | Data in a `DB` folder next to `bin\` as two databases: `projects.db` (projects, boards, who placed what) and `settings.db` (this PC); nothing in %APPDATA% any more; the old `data\placetrack.db` and settings move there on the first start |
 | 0.2.4 | 2026-12-19 | The selected button in a button group (Settings, board filter) shows its full border |
 | 0.2.3 | 2026-12-19 | Add a board straight into a project: ＋ Board on the project card, or drop the BOM and IPC-2581 files on the card; a new board always needs a project |
 | 0.2.2 | 2026-12-19 | BOM notes no longer shown (assembly screen and plan table): the order BOM was already checked, only the components matter |
