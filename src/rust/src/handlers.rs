@@ -893,7 +893,8 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
                 "SELECT b.serial AS board, l.row_no AS row, pa.refdes, l.value, l.description, l.part_number, l.footprint, l.order_pn, l.notes,
                    CASE pa.side WHEN 1 THEN 'Bottom' ELSE 'Top' END AS side, ua.name AS assigned_to,
                    CASE WHEN pa.dnp = 1 THEN 'not fitted' ELSE COALESCE(pl.status, 'open') END AS status,
-                   up.name AS placed_by, pl.ts AS time, pl.note
+                   CASE WHEN pl.note = 'pnp' THEN 'PnP machine (' || COALESCE(up.name, '?') || ')' ELSE up.name END AS placed_by,
+                   pl.ts AS time, CASE WHEN pl.note = 'pnp' THEN '' ELSE pl.note END AS note
                  FROM boards b JOIN parts pa ON pa.project_id = b.project_id
                  LEFT JOIN lines l ON l.id = pa.line_id
                  LEFT JOIN users ua ON ua.id = l.assignee

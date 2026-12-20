@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 1.0.0** · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 1.0.1** · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -123,7 +123,7 @@ resistors, caps and inductors of a board that are not in the library yet, with t
 Right after **＋ New board** (before planning), PlaceTrack asks: **Full manual** or **Manual + PnP** (or *Decide later*: then **Start assembly** asks), and shows how many rows and parts would go on the
 machine. With PnP, the machine's rows are not assigned to people: the Plan tab shows them as **🤖 PnP machine** (with the feeder), and range or tick assigning skips them (also switchable on the board's page, in the **🤖 Pick and place** box, which also lists the machine rows and the resistors / caps / inductors not in the library yet, with ＋ to add them). With PnP, the BOM list shows the machine's rows first (blue **PnP** chip
 with the feeder) and the rows by hand below; machine parts are blue on the board: light blue with a dashed edge while waiting for the machine, solid blue once placed (parts placed by hand stay green). After the machine run,
-**🤖 Machine done** marks all machine parts of the side placed, and KIP-2 asks **5a / 11a: check the machine-placed
+**🤖 Machine done** marks all machine parts of the side placed, and KIP-2 asks **5a / 11a: check the machine-placed These parts are recorded as placed by the **🤖 PnP machine** (run by whoever pressed the button): *Who did what*, the KIP-2 report and the CSV export show them that way.
 parts** before placing by hand. Those two items count only on boards assembled with PnP.
 
 ## KIP-2 checklist and report
@@ -192,6 +192,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.0.1 | 2026-12-20 | Who did what, the KIP-2 report and the CSV show parts placed with *Machine done* as placed by the 🤖 PnP machine (and who ran it) |
 | 1.0.0 | 2026-12-20 | First release. Daily backups (DB\\backups, newest 30, Restore… in Settings); photos in the KIP-2 report: before the PDF, add pictures per S/N with caption and KIP item, printed on a Photos page and referenced in the item's remarks |
 | 0.6.5 | 2026-12-20 | After turning the board for the second side, the row list jumps back to the top and selects the first open row of that side |
 | 0.6.4 | 2026-12-20 | Right-click an S/N (Assemblies row or Plan tab): rename, BB / EM / FM, add, remove (at least one S/N stays; not on an assembled board); a new S/N added during assembly asks its incoming inspection right away |

@@ -265,7 +265,7 @@ async function pnpDone() {
   const ids = pnpSideParts(side).filter(p => (S.pl.get(p.id) || {}).status !== 'placed').map(p => p.id);
   if (!ids.length) return;
   if (!(await confirmBox('Machine done?', `Mark the <b>${ids.length}</b> parts the machine placed on the ${SIDE[side].toLowerCase()} side as placed?`, 'Mark placed'))) return;
-  if (await setStatus(ids, 'placed')) {
+  if (await setStatus(ids, 'placed', 'pnp')) { // note 'pnp': placed by the machine, run by this person
     toast(`${ids.length} machine parts placed`, 'ok');
     await kipPnpCheck(side);
   }

@@ -580,14 +580,14 @@ async function renderDetail(quiet) {
   // who does what: assigned row ranges + parts placed
   const load = new Map();
   for (const l of P.lines) { if (!l.assignee || l.pnp) continue; if (!load.has(l.assignee)) load.set(l.assignee, []); load.get(l.assignee).push(l.row); }
-  const placedBy = new Map();
-  for (const r of rep) if (r.status === 'placed' && fitIds.has(r.part_id)) placedBy.set(r.user_id, (placedBy.get(r.user_id) || 0) + 1);
-  const people = [...new Set([...load.keys(), ...placedBy.keys()])].map(uid => {
+  const placedN = new Map();
+  for (const r of rep) if (r.status === 'placed' && fitIds.has(r.part_id)) { const k = placedBy(r, P); placedN.set(k, (placedN.get(k) || 0) + 1); }
+  const people = [...new Set([...load.keys(), ...placedN.keys()])].filter(uid => uid !== 'pnp').map(uid => {
     const u = user(uid) || { name: '?', color: '#888' };
     return `<div class="pp"><span class="dot" style="--c:${u.color}"></span><b>${esc(u.name)}</b>
-      <span class="dim">${load.has(uid) ? 'rows ' + ranges(load.get(uid)) : 'no rows assigned'}</span><span class="spacer"></span><span>${placedBy.get(uid) || 0} placed</span></div>`;
+      <span class="dim">${load.has(uid) ? 'rows ' + ranges(load.get(uid)) : 'no rows assigned'}</span><span class="spacer"></span><span>${placedN.get(uid) || 0} placed</span></div>`;
   }).join('') || '<div class="faint">Nobody assigned yet. Assign rows in the Plan tab.</div>';
-  const machine = P.pnpLines.length ? `<div class="pp"><span class="dot" style="--c:#2f6fd6"></span><b class="pnpc">🤖 PnP machine</b><span class="dim">rows ${ranges(P.pnpLines.map(l => l.row))}</span><span class="spacer"></span><span>${P.pnpLines.reduce((t, l) => t + l.fit.length, 0)} parts</span></div>` : '';
+  const machine = P.pnpLines.length ? `<div class="pp"><span class="dot" style="--c:#2f6fd6"></span><b class="pnpc">🤖 PnP machine</b><span class="dim">rows ${ranges(P.pnpLines.map(l => l.row))}</span><span class="spacer"></span><span>${placedN.get('pnp') || 0} placed · ${P.pnpLines.reduce((t, l) => t + l.fit.length, 0) * P.boards.length} parts</span></div>` : '';
   const actName = { placed: 'placed', clear: 'removed', problem: 'problem', state: 'state', assign: 'assigned', import: 'imported', board: 'assembly', kip: 'KIP-2', move: 'moved' };
   const recent = hist.slice(0, 6).map(e => {
     const u = user(e.user_id);
@@ -1807,6 +1807,19 @@ async function renderHistory(body) {
 }
 
 // ------------------------------------------------------------------ report tab ("who did what")
+/** placed by the pick-and-place machine? (Machine done marks them with note 'pnp') */
+function byMachine(r, P) {
+  if (!r || r.status !== 'placed') return false;
+  if (r.note === 'pnp') return true;
+  if (r.note || (P.project.mode !== 'pnp')) return false;
+  const part = P.partById.get(r.part_id), l = part && P.lineById.get(part.line_id);
+  return !!(l && l.pnp);
+}
+/** who placed it, as a key: a person's id, or 'pnp' for the machine */
+const placedBy = (r, P) => (byMachine(r, P) ? 'pnp' : r.user_id);
+const PNP_WHO = { name: '🤖 PnP machine', color: '#2f6fd6' };
+const whoOf = k => (k === 'pnp' ? PNP_WHO : user(k) || { name: '?', color: '#888' });
+
 async function renderReport(body) {
   body.innerHTML = `<div class="pad"><div class="faint">Loading…</div></div>`;
   const P = S.P;
@@ -1818,7 +1831,8 @@ async function renderReport(body) {
     const rows = all.filter(r => r.board_id === b.id && fit.has(r.part_id));
     const placed = rows.filter(r => r.status === 'placed');
     const per = new Map();
-    for (const r of placed) per.set(r.user_id, (per.get(r.user_id) || 0) + 1);
+    for (const r of placed) { const k = placedBy(r, P); per.set(k, (per.get(k) || 0) + 1); }
+    const ran = [...new Set(placed.filter(r => byMachine(r, P)).map(r => r.user_id))].map(u => (user(u) || { name: '?' }).name);
     const prob = rows.filter(r => r.status === 'problem').length;
     const pct = total ? Math.round(100 * placed.length / total) : 0;
 
@@ -1827,16 +1841,16 @@ async function renderReport(body) {
     for (const l of P.fitLines) {
       const recs = l.fit.map(p => rows.find(r => r.part_id === p.id && r.status === 'placed'));
       if (recs.some(r => !r)) { if (recs.some(Boolean)) started.push(l.row); continue; }
-      const us = new Set(recs.map(r => r.user_id));
+      const us = new Set(recs.map(r => placedBy(r, P)));
       if (us.size === 1) { const u = [...us][0]; if (!byUserRows.has(u)) byUserRows.set(u, []); byUserRows.get(u).push(l.row); }
       else mixed.push(l.row);
     }
     return `<div class="box"><h3>${esc(b.serial)}</h3>
       <div class="stat"><div class="bar"><div style="width:${pct}%"></div></div><span>${placed.length}/${total} (${pct}%)</span></div>
       ${prob ? `<div style="color:var(--warn)">⚠ ${prob} open problem${prob > 1 ? 's' : ''}</div>` : ''}
-      <div class="load">${[...per.entries()].sort((a, b) => b[1] - a[1]).map(([uid, n]) => {
-        const u = user(uid) || { name: '?', color: '#888' };
-        return `<span class="dot" style="--c:${u.color}"></span><span>${esc(u.name)}<div class="ranges">${byUserRows.has(uid) ? 'rows ' + ranges(byUserRows.get(uid)) : ''}</div></span><span class="dim">${n} part${n === 1 ? '' : 's'}</span>`;
+      <div class="load">${[...per.entries()].sort((a, b) => (a[0] === 'pnp' ? -1 : b[0] === 'pnp' ? 1 : b[1] - a[1])).map(([uid, n]) => {
+        const u = whoOf(uid);
+        return `<span class="dot" style="--c:${u.color}"></span><span>${esc(u.name)}<div class="ranges">${byUserRows.has(uid) ? 'rows ' + ranges(byUserRows.get(uid)) : ''}${uid === 'pnp' && ran.length ? `${byUserRows.has(uid) ? ' · ' : ''}run by ${esc(ran.join(', '))}` : ''}</div></span><span class="dim">${n} part${n === 1 ? '' : 's'}</span>`;
       }).join('') || '<span></span><span class="faint">Nothing placed yet.</span><span></span>'}</div>
       ${mixed.length ? `<div class="ranges">Finished together: rows ${ranges(mixed)}</div>` : ''}
       ${started.length ? `<div class="ranges">Started, not finished: rows ${ranges(started)}</div>` : ''}
@@ -1851,10 +1865,10 @@ async function renderReport(body) {
     <h2>${esc((P.boards.find(b => b.id === bid) || {}).serial || '')}: every part</h2>
     <table><thead><tr><th>Row</th><th>Designator</th><th>Side</th><th>Component</th><th>Status</th><th>By</th><th>Time</th><th>Note</th></tr></thead><tbody>
     ${detail.map(({ l, p, r }) => {
-      const u = r && user(r.user_id);
-      return `<tr><td class="dim">${l.row}</td><td class="mono">${esc(p.refdes)}</td><td class="dim">${p.side ? 'Bottom' : 'Top'}</td><td>${esc(lineTitle(l))}</td>
+      const mach = byMachine(r, P), u = r && user(r.user_id);
+      return `<tr class="${mach ? 'pnp-row' : ''}"><td class="dim">${l.row}</td><td class="mono">${esc(p.refdes)}</td><td class="dim">${p.side ? 'Bottom' : 'Top'}</td><td>${esc(lineTitle(l))}</td>
         <td class="${r ? 'act-' + r.status : 'faint'}">${r ? r.status : 'open'}</td>
-        <td>${u ? `<span class="dot" style="--c:${u.color}"></span> ${esc(u.name)}` : ''}</td><td class="dim">${r ? fmtTime(r.ts) : ''}</td><td>${esc(r ? r.note : '')}</td></tr>`;
+        <td>${mach ? `<span class="dot" style="--c:${PNP_WHO.color}"></span> ${PNP_WHO.name} <span class="faint">· ${esc((u || { name: '?' }).name)}</span>` : u ? `<span class="dot" style="--c:${u.color}"></span> ${esc(u.name)}` : ''}</td><td class="dim">${r ? fmtTime(r.ts) : ''}</td><td>${esc(r && r.note !== 'pnp' ? r.note : '')}</td></tr>`;
     }).join('')}</tbody></table></div>`;
   $('#exp').onclick = async () => { const p = await call('export_csv', { project_id: P.project.id }); if (p) toast('Saved ' + p, 'ok'); };
 }
@@ -2055,7 +2069,7 @@ async function kipContext(pid, boardId) {
   const sides = { 1: first, 2: has[0] && has[1] ? 1 - first : null };
   const sideLog = s => {
     const rs = placed.filter(r => (fit.get(r.part_id).side === 1 ? 1 : 0) === s);
-    const per = new Map(); for (const r of rs) per.set(r.user_id, (per.get(r.user_id) || 0) + 1);
+    const per = new Map(); for (const r of rs) { const k = placedBy(r, P); per.set(k, (per.get(k) || 0) + 1); }
     return { n: rs.length, total: P.sideCount[s], last: rs.map(r => r.ts).sort().pop(), people: [...per.entries()].sort((a, b) => b[1] - a[1]) };
   };
   const lastTs = placed.map(r => r.ts).sort().pop() || '';
@@ -2067,7 +2081,7 @@ const kipSideName = (ctx, n) => (ctx.sides[n] === null ? '' : SIDE[ctx.sides[n]]
 function kipPlaceText(ctx, it) {
   const s = ctx.sides[it.sec.side]; if (s === null || s === undefined) return '';
   const g = ctx.sideLog(s);
-  const who = g.people.map(([u, n]) => `${(user(u) || { name: '?' }).name} ${n}`).join(', ');
+  const who = g.people.map(([u, n]) => `${u === 'pnp' ? 'PnP machine' : whoOf(u).name} ${n}`).join(', ');
   return `${SIDE[s]}: ${g.n}/${g.total} parts placed${who ? ' · ' + who : ''}${g.last ? ' · last ' + fmtTime(g.last) : ''}`;
 }
 
@@ -2178,7 +2192,7 @@ function kipReportHtml(ctx) {
       <td><span>Project</span>${esc(F ? F.name : '—')}</td><td><span>Board</span>${esc(p.board_name || p.name)}</td>
       <td><span>Version</span>${esc(p.revision || '—')}</td><td><span>Model</span>${esc(snModel(board, p) || '—')}</td><td><span>Assembly</span>${esc(board.serial)}</td>
       <td><span>Assembled</span>${ctx.assembled ? esc(fmtDate(ctx.assembled)) : '—'}</td><td><span>Report</span>${esc(fmtDate(new Date().toISOString()))}</td></tr>
-      <tr><td colspan="7"><span>Placement</span>${people.map(([s, g]) => `${SIDE[s]} ${g.n}/${g.total}: ${g.people.map(([u, n]) => `${esc((user(u) || { name: '?' }).name)} ${n}`).join(', ') || '—'}`).join(' &nbsp;·&nbsp; ')}
+      <tr><td colspan="7"><span>Placement</span>${people.map(([s, g]) => `${SIDE[s]} ${g.n}/${g.total}: ${g.people.map(([u, n]) => `${esc(u === 'pnp' ? 'PnP machine' : whoOf(u).name)} ${n}`).join(', ') || '—'}`).join(' &nbsp;·&nbsp; ')}
         &nbsp;·&nbsp; BOM rows ${P.lines.length} · ${esc(fileName(p.bom_file) || '')}</td></tr></table>
     ${KIP2.sections.map(sec => `<h3>📝 ${esc(sec.title)}${sec.side && ctx.sides[sec.side] !== null ? ` <small>(${kipSideName(ctx, sec.side)})</small>` : ''}</h3>
       <table class="rp-tab"><thead><tr><th class="c-no">No.</th><th class="c-it">Inspection Item</th><th class="c-cr">Acceptance Criteria</th><th class="c-res">Result</th><th class="c-ev">Evidence / Remarks</th><th class="c-ai">AI</th></tr></thead><tbody>
