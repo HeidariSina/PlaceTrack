@@ -145,6 +145,7 @@ async function boot() {
   S.settings = await api('settings');
   $('#brand').onclick = () => showFolders();
   $('#settingsBtn').onclick = () => showSettings();
+  $('#pnpBtn').onclick = () => showPnp();
   $('#meBtn').onclick = openWhoAmI;
   document.addEventListener('keydown', onKey);
   if (!S.settings.db_ok) {
@@ -153,7 +154,7 @@ async function boot() {
     $('#fixDb').onclick = () => showSettings();
     return;
   }
-  await Promise.all([loadUsers(), loadConfig()]);
+  await Promise.all([loadUsers(), loadConfig(), loadPnpLib().catch(() => (S.pnpLib = []))]);
   S.me = user(S.settings.user) || null;
   renderMe();
   await showHome();
@@ -653,6 +654,7 @@ async function cardAction(id, act) {
     if (open > 0 && !(await confirmBox('Mark as assembled?', `${open} part${open > 1 ? 's are' : ' is'} not marked as placed yet. The project moves to the archive and becomes read-only.`, 'Mark assembled'))) return;
   }
   if (act === 'start') {
+    if (!(await chooseMode(id))) return; // closed: not started
     const board = await kipStartCheck(id);
     if (board === null) return; // closed without starting
     await call('project_state', { id, state: st });
@@ -683,7 +685,7 @@ async function kipStartCheck(pid) {
 // ------------------------------------------------------------------ KIP-2 steps during the assembly
 // paste1: before the first part · side1: first side placed → verify, reflow, clean
 // paste2: before the first part of the second side · side2: second side placed → verify, reflow, final cleaning
-const KIP_YES = { 4: 'Cleaned', 5: 'Paste OK', 6: 'All placed', 7: 'Verified', 8: 'Reflow done', 9: 'Cleaned', 10: 'Cleaned', 11: 'Paste OK', 12: 'All placed', 13: 'Verified', 14: 'Reflow done', 15: 'Cleaned' };
+const KIP_YES = { p1: 'Checked', p2: 'Checked', 4: 'Cleaned', 5: 'Paste OK', 6: 'All placed', 7: 'Verified', 8: 'Reflow done', 9: 'Cleaned', 10: 'Cleaned', 11: 'Paste OK', 12: 'All placed', 13: 'Verified', 14: 'Reflow done', 15: 'Cleaned' };
 const kipItem = id => KIP_ITEMS.find(it => it.id === id);
 const partSide = id => (S.P.partById.get(id).side === 1 ? 1 : 0);
 const twoSided = () => S.P.sideCount[0] > 0 && S.P.sideCount[1] > 0;
@@ -694,6 +696,8 @@ function kipStageDef(key, side) {
     intro: `Print the solder paste${nm ? ` on the ${nm.toLowerCase()} side` : ''} and check it under the microscope before placing parts.` };
   if (key === 'paste2') return { title: `KIP-2 · Second side (${nm}): clean and paste`, items: ['10', '11'], go: 'Save and place parts ▶',
     intro: `Before placing the ${nm.toLowerCase()} side: clean and dry the board, then print the solder paste.` };
+  if (key === 'pnp1' || key === 'pnp2') return { title: `KIP-2 · ${nm} side: check the machine parts`, items: [key === 'pnp1' ? 'p1' : 'p2'], go: 'Checked · start placing by hand ▶',
+    intro: `Before placing by hand: check every part the machine placed on the ${nm.toLowerCase()} side: position, orientation, value, nothing missing or tombstoned.` };
   if (key === 'side1') {
     const two = twoSided();
     return { title: `${nm} side placed → reflow`, items: two ? ['6', '7', '8', '9'] : ['6', '7', '8', '9', '15'], auto: { 6: 'yes' },
@@ -772,15 +776,35 @@ async function kipStage(bid, key, side, A) {
   return kipAsk({ board: bid, ...def });
 }
 
-/** before the first part of a side: solder paste (and cleaning before the second side) */
+/** before the first part of a side: solder paste (and cleaning before the second side);
+ *  with PnP: before the first part by hand, the check of the machine's parts */
 async function kipBeforePlace(ids) {
   const side = partSide(ids[0]);
-  if (boardStats(side).placed) return;
   const bid = S.boardId;
-  if (!boardStats(1 - side).placed) {
-    await call('kip_set', { board_id: bid, item: '_first', answer: String(side), note: '' });
-    await kipStage(bid, 'paste1', side);
-  } else await kipStage(bid, 'paste2', side);
+  if (!boardStats(side).placed) {
+    if (!boardStats(1 - side).placed) {
+      await call('kip_set', { board_id: bid, item: '_first', answer: String(side), note: '' });
+      await kipStage(bid, 'paste1', side);
+    } else await kipStage(bid, 'paste2', side);
+  }
+  if (isPnpMode()) {
+    const line = S.P.lineById.get(S.P.partById.get(ids[0]).line_id), pp = pnpSideParts(side);
+    if (line && !line.pnp && pp.length) {
+      if (pp.every(p => (S.pl.get(p.id) || {}).status === 'placed')) await kipPnpCheck(side);
+      else if (!S.kipSeen.has('pnpwarn:' + bid + ':' + side)) {
+        S.kipSeen.add('pnpwarn:' + bid + ':' + side);
+        toast(`The machine parts on ${SIDE[side]} are not marked placed yet. Run the machine first, then “🤖 Machine done”.`);
+      }
+    }
+  }
+}
+/** the check of the machine-placed parts of a side */
+async function kipPnpCheck(side) {
+  const bid = S.boardId;
+  const A = new Map((await call('kip', { board_id: bid })).map(r => [r.item, r]));
+  const f = (A.get('_first') || {}).answer;
+  const first = f === '0' || f === '1' ? +f : side;
+  return kipStage(bid, !twoSided() || side === first ? 'pnp1' : 'pnp2', side, A);
 }
 
 /** after a side is complete: verify, reflow, clean; then turn the board */
@@ -1012,12 +1036,14 @@ function indexProject(P) {
   P.fitLines = P.lines.filter(l => l.fit.length);
   P.dnpParts = [...P.lines.flatMap(l => l.dnpParts), ...P.noLine].sort(refCmp);
   P.sideCount = [0, 1].map(s => P.fitLines.reduce((n, l) => n + l.sides[s].length, 0));
+  applyPnp(P);
   return P;
 }
 
 async function openProject(id, tab) {
   if (S.drop && S.drop.page) S.drop = null;
   if (!S.folders.length) S.folders = await call('folders');
+  await loadPnpLib();
   const P = indexProject(await call('project', { id }));
   const same = S.P && S.P.project.id === id;
   S.P = P; S.view = 'project';
@@ -1098,7 +1124,7 @@ async function updateKipBtn() {
   const rows = await call('kip', { board_id: bid });
   const el = $('#pKip'); if (!el || !S.P || S.P.project.id !== p.id || S.boardId !== bid) return;
   const A = new Map(rows.map(r => [r.item, r.answer]));
-  const need = KIP_ITEMS.filter(it => !(it.sec.side === 2 && !twoSided() && !it.always));
+  const need = KIP_ITEMS.filter(it => !(it.sec.side === 2 && !twoSided() && !it.always) && !(it.pnp && p.mode !== 'pnp'));
   const open = need.filter(it => !A.get(it.id)).length;
   el.innerHTML = open
     ? `<button class="kip-need" title="${open} of ${need.length} KIP-2 items still need an answer for ${esc((S.P.boards.find(b => b.id === bid) || {}).serial || '')}">✎ KIP-2 needs your input · ${open}</button>`
@@ -1137,6 +1163,7 @@ function renderAssemble(body) {
         <label><input type="checkbox" id="fMine" ${S.mine ? 'checked' : ''}>My rows</label>
         <label><input type="checkbox" id="fDone" ${S.hideDone ? 'checked' : ''}>Hide done</label>
       </div>
+      <div id="pnpBar"></div>
       <div class="bom-list" id="bomList"></div>
     </aside>
     <section class="viewer">
@@ -1146,7 +1173,7 @@ function renderAssemble(body) {
         <button id="byUser" title="Color placed parts by the person who placed them">Color by person</button>
         <button id="fabT" title="Show the assembly drawing layer">Assembly layer</button>
         <div class="spacer"></div>
-        <div class="legend"><span><i style="background:#ff4848"></i>to place</span><span><i style="background:#2ecc71"></i>placed</span><span><i style="background:#ff9f1c"></i>problem</span><span><i style="background:#c792ff"></i>not fitted (DNP)</span><span><i class="lg-pin1"></i>pin 1</span></div>
+        <div class="legend"><span><i style="background:#ff4848"></i>to place</span><span><i style="background:#2ecc71"></i>placed</span><span><i style="background:#ff9f1c"></i>problem</span>${isPnpMode() ? '<span><i style="background:#408cff"></i>PnP (machine)</span>' : ''}<span><i style="background:#c792ff"></i>not fitted (DNP)</span><span><i class="lg-pin1"></i>pin 1</span></div>
       </div>
       <div class="canvas-wrap"><canvas id="cv"></canvas></div>
       <div class="linebar" id="lineBar"></div>
@@ -1164,7 +1191,8 @@ function renderAssemble(body) {
       state: ref => {
         const part = S.P.partByRef.get(ref); if (!part) return {};
         if (part.dnp) return { st: 'dnp' };
-        const s = S.pl.get(part.id); if (!s) return {};
+        const s = S.pl.get(part.id);
+        if (!s) { const l = S.P.lineById.get(part.line_id); return l && l.pnp ? { st: 'pnp' } : {}; }
         const u = user(s.user_id);
         return { st: s.status, color: u && u.color };
       },
@@ -1222,7 +1250,8 @@ function setSide(s, keepLine) {
 
 function visibleLines() {
   const q = S.q.trim().toLowerCase();
-  return S.P.fitLines.filter(l => {
+  const all = isPnpMode() ? [...S.P.fitLines.filter(l => l.pnp), ...S.P.fitLines.filter(l => !l.pnp)] : S.P.fitLines;
+  return all.filter(l => {
     if (!l.sides[S.side].length) return false;
     if (S.mine && (!S.me || l.assignee !== S.me.id)) return false;
     if (S.hideDone && lineStats(l, S.side).done && l.id !== S.line) return false;
@@ -1247,19 +1276,27 @@ function renderBomList() {
     return `<div class="${cls}" data-line="${l.id}">
       <div class="rn">${l.row}</div>
       <div class="cnt">${s.done ? '✓ ' : ''}${s.placed}/${s.total}</div>
-      <div class="info"><div class="val">${esc(lineTitle(l))}</div><div class="desc">${esc(lineSub(l))}</div>
+      <div class="info"><div class="val">${esc(lineTitle(l))}${l.pnp ? `<span class="pnp-chip" title="Placed by the machine${l.pnp.feeder ? ' · feeder ' + esc(l.pnp.feeder) : ''}">PnP${l.pnp.feeder ? ' · ' + esc(l.pnp.feeder) : ''}</span>` : ''}</div><div class="desc">${esc(lineSub(l))}</div>
         <div class="refs">${esc(l.sides[S.side].map(p => p.refdes).join(', '))}${elsewhere ? ` <span class="faint">+${elsewhere} on ${SIDE[other].toLowerCase()}</span>` : ''}</div></div>
       ${u ? `<div class="who" style="--c:${u.color}" title="Assigned to ${esc(u.name)}">${esc(initials(u.name))}</div>` : `<div class="who none" title="Not assigned"></div>`}
     </div>`;
   };
   const onlyOther = S.P.fitLines.filter(l => !l.sides[S.side].length).length;
-  let html = lines.map(rowHtml).join('') || `<div class="empty">No rows match.</div>`;
+  let html;
+  if (isPnpMode()) {
+    const m = lines.filter(l => l.pnp), h = lines.filter(l => !l.pnp);
+    html = (m.length ? `<div class="section-h pnp">🤖 Pick and place machine · ${m.length} row${m.length > 1 ? 's' : ''}</div>` + m.map(rowHtml).join('') : '')
+      + (h.length ? `<div class="section-h">✋ By hand · ${h.length} row${h.length > 1 ? 's' : ''}</div>` + h.map(rowHtml).join('') : '');
+    html = html || `<div class="empty">No rows match.</div>`;
+  } else html = lines.map(rowHtml).join('') || `<div class="empty">No rows match.</div>`;
   if (onlyOther && !S.q) html += `<div class="section-h">${onlyOther} row${onlyOther > 1 ? 's are' : ' is'} only on the ${SIDE[other].toLowerCase()}: <a href="#" id="goOther">switch to ${SIDE[other]}</a></div>`;
   if (S.P.dnpParts.length && !S.q && !S.mine)
     html += `<div class="section-h">Not fitted / not in BOM</div><div class="row dnp ${S.line === 'dnp' ? 'sel' : ''}" data-line="dnp"><div class="rn">–</div><div class="cnt">${S.P.dnpParts.length}</div>
       <div class="info"><div class="val">Do not place</div><div class="refs">${esc(S.P.dnpParts.map(p => p.refdes).join(', '))}</div></div><div></div></div>`;
   el.innerHTML = html;
   $$('.row', el).forEach(r => (r.onclick = () => selectLine(r.dataset.line === 'dnp' ? 'dnp' : +r.dataset.line)));
+  const pb = $('#pnpBar');
+  if (pb) { pb.innerHTML = S.P.project.state === 'assembly' ? pnpBar() : ''; const b = $('#pnpDone'); if (b) b.onclick = pnpDone; }
   const go = $('#goOther'); if (go) go.onclick = ev => { ev.preventDefault(); setSide(other); };
 }
 
@@ -1294,7 +1331,7 @@ function renderLineBar() {
   const el = $('#lineBar'); if (!el) return;
   const editable = S.P.project.state === 'assembly';
   if (S.line == null) {
-    el.innerHTML = `<div class="hint">Pick a row on the left, or a part on the board. <span class="kbd">↑</span> <span class="kbd">↓</span> row · <span class="kbd">Space</span> placed · <span class="kbd">T</span> / <span class="kbd">B</span> top / bottom · double-click a part to toggle it · <span class="kbd">P</span> problem · <span class="kbd">Ctrl+Z</span> undo · <span class="kbd">F</span> fit · scroll to zoom, drag to move</div>`;
+    el.innerHTML = `<div class="hint">Pick a row on the left, or a part on the board. <span class="kbd">↑</span> <span class="kbd">↓</span> row · <span class="kbd">Space</span> placed · <span class="kbd">T</span> / <span class="kbd">B</span> top / bottom · double-click a part to place it · <span class="kbd">P</span> problem · <span class="kbd">Ctrl+Z</span> undo · <span class="kbd">F</span> fit · scroll to zoom, drag to move</div>`;
     return;
   }
   const parts = selParts();
@@ -1529,6 +1566,8 @@ function renderPlan(body) {
         <div class="field"><label>Board name</label><input id="pBoard" value="${esc(p.board_name)}" ${ro ? 'disabled' : ''}></div>
         <div class="field"><label>Label <span class="faint">· optional, e.g. order or batch number</span></label><input id="pName" value="${esc(p.name !== p.board_name ? p.name : '')}" ${ro ? 'disabled' : ''}></div>
         <div class="field"><label>Model</label>${modelSeg('pModel', p.model, ro ? 'disabled' : '')}</div>
+        <div class="field"><label>Assembly</label><div class="seg model-seg" id="pMode"><button type="button" data-mode="manual" class="${p.mode !== 'pnp' ? 'on' : ''}" ${ro ? 'disabled' : ''}>✋ Full manual</button><button type="button" data-mode="pnp" class="${p.mode === 'pnp' ? 'on' : ''}" ${ro ? 'disabled' : ''}>🤖 Manual + PnP</button></div>
+          <div class="faint" style="font-size:12px">${(() => { const n = S.P.fitLines.filter(l => pnpMatch(l)); return n.length ? `${n.length} BOM row${n.length > 1 ? 's' : ''} (${n.reduce((t, l) => t + l.fit.length, 0)} parts) are in the PnP library` : 'No BOM row is in the PnP library yet'; })()}</div></div>
         <div class="field-row"><div class="field"><label>Board version</label><input id="pRev" value="${esc(p.revision)}" placeholder="e.g. Rev B" ${ro ? 'disabled' : ''}></div>
           <div class="field"><label>Target date</label><input type="date" id="pDate" value="${esc(p.target_date)}" ${ro ? 'disabled' : ''}></div></div>
         <div class="field"><label>Notes</label><textarea id="pNotes" rows="4" placeholder="Order numbers, special instructions…" ${ro ? 'disabled' : ''}>${esc(p.notes)}</textarea></div>
@@ -1563,6 +1602,7 @@ function renderPlan(body) {
 
   const pid = p.id;
   $$('#pModel [data-m]').forEach(b => (b.onclick = () => $$('#pModel [data-m]').forEach(x => x.classList.toggle('on', x === b))));
+  $$('#pMode [data-mode]').forEach(b => (b.onclick = async () => { await call('project_mode', { id: pid, mode: b.dataset.mode }); toast(b.dataset.mode === 'pnp' ? 'Manual + PnP' : 'Full manual', 'ok'); await reloadProject(); }));
   $('#pSave').onclick = async () => {
     const board = $('#pBoard').value.trim();
     if (!board) { toast('The board needs a name', 'err'); return; }
@@ -1799,6 +1839,7 @@ const KIP2 = {
     ] },
     { key: 's1', side: 1, title: 'KIP Checklist – First-Side Assembly', short: 'First side', items: [
       { id: '5', t: 'First side: Solder paste printing', c: 'Paste applied with correct stencil, printer settings, and alignment', e: 'Printing log and high-resolution microscope photo. Share with QA/PA' },
+      { id: 'p1', no: '5a', t: 'First side: PnP placement check', c: 'Parts placed by the pick-and-place machine checked (position, orientation, value, none missing) before manual placement starts', e: 'Visual inspection, PnP program / feeder list', pnp: true },
       { id: '6', t: 'First side: SMD placement', c: 'All SMDs on first side placed according to placement plan', e: 'Placement log', auto: 'place' },
       { id: '7', t: 'KIP: Component verification on first side', c: 'Orientation, value, and DNP parts verified against BOM and placement drawing', e: 'Annotated microscope photo to be shared with PA/QA', kip: true },
       { id: '8', t: 'First side: Reflow', c: 'Profile logging', e: 'Reflow log', reflow: true },
@@ -1807,6 +1848,7 @@ const KIP2 = {
     { key: 's2', side: 2, title: 'KIP Checklist – Second-Side Assembly', short: 'Second side', items: [
       { id: '10', t: 'PCB second-side cleaning', c: 'First side cleaned and dried before paste printing on second side', e: 'Cleaning log' },
       { id: '11', t: 'Second side: Solder paste printing', c: 'Paste applied with correct stencil and alignment', e: 'Printing log and high-resolution microscope photo. Share with QA/PA' },
+      { id: 'p2', no: '11a', t: 'Second side: PnP placement check', c: 'Parts placed by the pick-and-place machine checked (position, orientation, value, none missing) before manual placement starts', e: 'Visual inspection, PnP program / feeder list', pnp: true },
       { id: '12', t: 'Second side: SMD placement', c: 'All SMDs on second side placed according to placement plan', e: 'Placement log', auto: 'place' },
       { id: '13', t: 'KIP: Component verification of second side', c: 'Orientation, value, and DNP parts verified against BOM and placement drawing', e: 'Annotated microscope photo', kip: true },
       { id: '14', t: 'Second side: Reflow', c: 'Profile logging', e: 'Reflow log', reflow: true },
@@ -1852,7 +1894,7 @@ async function kipContext(pid, boardId) {
   const assembled = (P.project.state === 'done' && P.project.finished ? P.project.finished : lastTs).slice(0, 10);
   return { P, p: P.project, board, K, sides, sideLog, assembled, ref: (K.get('_ref') || {}).answer || kipRef(P.project) };
 }
-const kipNA = (ctx, it) => it.sec.side === 2 && ctx.sides[2] === null && !it.always;
+const kipNA = (ctx, it) => (it.sec.side === 2 && ctx.sides[2] === null && !it.always) || (it.pnp && ctx.p.mode !== 'pnp');
 const kipSideName = (ctx, n) => (ctx.sides[n] === null ? '' : SIDE[ctx.sides[n]]);
 function kipPlaceText(ctx, it) {
   const s = ctx.sides[it.sec.side]; if (s === null || s === undefined) return '';

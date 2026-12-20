@@ -18,6 +18,8 @@ const COL = {
   doneEdge: '#3ee08a',
   dnp: 'rgba(190,120,255,0.30)',
   pin1: '#22e3ff',
+  pnp: 'rgba(64,140,255,0.72)',
+  pnpEdge: '#6aa8ff',
   dnpEdge: '#c792ff',
   sel: '#ffd166',
 };
@@ -297,7 +299,7 @@ class BoardView {
         ctx.strokeStyle = COL.dnpEdge; ctx.lineWidth = px(1.6); ctx.setLineDash([px(4), px(3)]); ctx.stroke(q.path); ctx.setLineDash([]);
         continue;
       }
-      ctx.fillStyle = s.st === 'problem' ? COL.problem : (this.colorByUser && s.color ? hexA(s.color, 0.55) : COL.placed);
+      ctx.fillStyle = s.st === 'pnp' ? COL.pnp : s.st === 'problem' ? COL.problem : (this.colorByUser && s.color ? hexA(s.color, 0.55) : COL.placed);
       ctx.fill(q.path);
     }
 
@@ -309,10 +311,10 @@ class BoardView {
       for (const r of hl) {
         const q = this.parts.get(r); if (!q || q.s !== p.side) continue;
         const s = st.get(r) || {};
-        ctx.fillStyle = s.st === 'dnp' ? 'rgba(190,120,255,0.55)' : s.st === 'placed' ? 'rgba(46,204,113,0.5)' : s.st === 'problem' ? COL.problem : COL.target;
+        ctx.fillStyle = s.st === 'pnp' ? 'rgba(64,140,255,0.75)' : s.st === 'dnp' ? 'rgba(190,120,255,0.55)' : s.st === 'placed' ? 'rgba(46,204,113,0.5)' : s.st === 'problem' ? COL.problem : COL.target;
         ctx.fill(q.path);
         const pads = S.padsBy.get(r); if (pads) { ctx.fillStyle = COL.padHi; ctx.fill(pads); }
-        ctx.strokeStyle = s.st === 'dnp' ? COL.dnpEdge : s.st === 'placed' ? COL.doneEdge : s.st === 'problem' ? COL.problemEdge : COL.targetEdge;
+        ctx.strokeStyle = s.st === 'pnp' ? COL.pnpEdge : s.st === 'dnp' ? COL.dnpEdge : s.st === 'placed' ? COL.doneEdge : s.st === 'problem' ? COL.problemEdge : COL.targetEdge;
         ctx.lineWidth = px(2); ctx.stroke(q.path);
       }
     }
@@ -384,7 +386,7 @@ class BoardView {
     for (const r of hl) {
       const q = this.parts.get(r); if (!q || q.s !== p.side) continue;
       const s = st.get(r) || {};
-      pill(q, s.st === 'dnp' ? COL.dnpEdge : s.st === 'placed' ? COL.doneEdge : s.st === 'problem' ? COL.problemEdge : COL.targetEdge);
+      pill(q, s.st === 'pnp' ? COL.pnpEdge : s.st === 'dnp' ? COL.dnpEdge : s.st === 'placed' ? COL.doneEdge : s.st === 'problem' ? COL.problemEdge : COL.targetEdge);
     }
     if (this.selRef) { const q = this.parts.get(this.selRef); if (q && q.s === p.side) pill(q, COL.sel); }
   }

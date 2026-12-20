@@ -321,7 +321,7 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
         // ------------------------------------------------ projects
         "projects" => Ok(json!(rows(
             c,
-            "SELECT p.id, p.folder_id, p.sort, p.name, p.board_name, p.model, p.revision, p.state, p.target_date, p.notes, p.created, p.started, p.finished, p.source_kind,
+            "SELECT p.id, p.folder_id, p.sort, p.name, p.board_name, p.model, p.mode, p.revision, p.state, p.target_date, p.notes, p.created, p.started, p.finished, p.source_kind,
                (SELECT COUNT(*) FROM parts WHERE project_id = p.id AND dnp = 0) AS nparts,
                (SELECT COUNT(*) FROM parts WHERE project_id = p.id AND dnp = 0 AND side = 1) AS nbottom,
                (SELECT COUNT(*) FROM placements pl JOIN boards b ON b.id = pl.board_id JOIN parts pa ON pa.id = pl.part_id
@@ -338,6 +338,51 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
         )?)),
         // ------------------------------------------------ projects (folders): each holds boards, versions and assemblies
         "folders" => Ok(json!(rows(c, "SELECT id, name, color, notes, sort, created FROM folders ORDER BY sort, name COLLATE NOCASE", [])?)),
+        // ---------------------------------------------------------------- pick-and-place library (pnp.db)
+        "pnp_list" => Ok(json!(rows(c, "SELECT id, kind, value, value_num, size_imp, size_met, mpn, feeder, notes, created FROM pnp.items ORDER BY kind, size_met, value_num, value", [])?)),
+        "pnp_save" => {
+            let kind = s(a, "kind");
+            let kind = if ["R", "C", "L", "X"].contains(&kind.as_str()) { kind } else { "X".to_string() };
+            let num = a.get("value_num").and_then(|v| v.as_f64());
+            let (val, imp, met, mpn) = (s(a, "value"), s(a, "size_imp"), s(a, "size_met"), s(a, "mpn"));
+            if kind == "X" && mpn.is_empty() {
+                return Err("“Other” parts need a part number".into());
+            }
+            if kind != "X" && (val.is_empty() || met.is_empty()) {
+                return Err("Enter the value and the size".into());
+            }
+            let note = a.get("notes").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            match oi(a, "id") {
+                Some(id) => {
+                    c.execute(
+                        "UPDATE pnp.items SET kind = ?2, value = ?3, value_num = ?4, size_imp = ?5, size_met = ?6, mpn = ?7, feeder = ?8, notes = ?9 WHERE id = ?1",
+                        params![id, kind, val, num, imp, met, mpn, s(a, "feeder"), note],
+                    )
+                    .map_err(e)?;
+                    Ok(json!(id))
+                }
+                None => {
+                    c.execute(
+                        "INSERT INTO pnp.items(kind, value, value_num, size_imp, size_met, mpn, feeder, notes, created) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![kind, val, num, imp, met, mpn, s(a, "feeder"), note, now()],
+                    )
+                    .map_err(e)?;
+                    Ok(json!(c.last_insert_rowid()))
+                }
+            }
+        }
+        "pnp_delete" => {
+            c.execute("DELETE FROM pnp.items WHERE id = ?1", [i(a, "id")?]).map_err(e)?;
+            Ok(Value::Null)
+        }
+        "project_mode" => {
+            let mode = s(a, "mode");
+            let mode = if mode == "pnp" { "pnp" } else { "manual" };
+            let id = i(a, "id")?;
+            c.execute("UPDATE projects SET mode = ?2 WHERE id = ?1", params![id, mode]).map_err(e)?;
+            log(c, id, None, me, "mode", if mode == "pnp" { "assembly: manual + pick and place" } else { "assembly: full manual" })?;
+            Ok(Value::Null)
+        }
         "folder_add" => {
             let id = folder_id(c, &s(a, "name"), Some(&s(a, "color")))?;
             Ok(json!(id))
@@ -1046,6 +1091,32 @@ mod tests {
         call(&mut c, None, "project_delete", json!({"id": pid}));
         let n: i64 = c.query_row("SELECT COUNT(*) FROM parts", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 0, "delete cascades");
+        // serial numbers: an EM build with S/N 1, an FM build with S/N 2-3; ＋ adds the next S/N
+        let em = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg"), "model": "EM", "serials": ["S/N 1"]}))["id"].as_i64().unwrap();
+        let fm = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg"), "model": "FM", "serials": ["S/N 2", "S/N 3"]}))["id"].as_i64().unwrap();
+        call(&mut c, Some(sina), "board_add", json!({"project_id": fm, "serial": ""}));
+        // PnP library (pnp.db next to the projects database) and the assembly mode
+        let r10k = call(&mut c, Some(sina), "pnp_save", json!({"kind": "R", "value": "10k", "value_num": 10000.0, "size_imp": "0402", "size_met": "1005", "feeder": "F3"}));
+        call(&mut c, Some(sina), "pnp_save", json!({"kind": "C", "value": "100n", "value_num": 1e-7, "size_imp": "0402", "size_met": "1005"}));
+        let lib = call(&mut c, None, "pnp_list", json!({}));
+        assert_eq!(lib.as_array().unwrap().len(), 2);
+        assert_eq!(lib[1]["size_met"], "1005");
+        call(&mut c, Some(sina), "pnp_save", json!({"id": r10k, "kind": "R", "value": "10k", "value_num": 10000.0, "size_imp": "0402", "size_met": "1005", "feeder": "F4"}));
+        assert_eq!(call(&mut c, None, "pnp_list", json!({}))[1]["feeder"], "F4");
+        assert!(with_db(&mut c, Some(sina), "pnp_save", &json!({"kind": "X", "value": ""})).unwrap_err().contains("part number"));
+        call(&mut c, Some(sina), "pnp_delete", json!({"id": r10k}));
+        assert_eq!(call(&mut c, None, "pnp_list", json!({})).as_array().unwrap().len(), 1);
+        call(&mut c, Some(sina), "project_mode", json!({"id": fm, "mode": "pnp"}));
+        let sn = |c: &mut Connection, id: i64| call(c, None, "project", json!({"id": id}))["boards"].as_array().unwrap().iter().map(|b| b["serial"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(sn(&mut c, em), ["S/N 1"]);
+        assert_eq!(sn(&mut c, fm), ["S/N 2", "S/N 3", "S/N 4"]);
+        let listed = call(&mut c, None, "projects", json!({}));
+        let row = listed.as_array().unwrap().iter().find(|p| p["id"] == fm).unwrap();
+        assert_eq!(row["model"], "FM");
+        assert_eq!(row["mode"], "pnp");
+        assert_eq!(row["serials"], "S/N 2|S/N 3|S/N 4");
+        call(&mut c, Some(sina), "project_delete", json!({"id": em}));
+        call(&mut c, Some(sina), "project_delete", json!({"id": fm}));
         drop(c);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1081,19 +1152,6 @@ mod tests {
         call(&mut c, Some(alex), "place", json!({"board_id": board_id, "part_ids": of_line(21), "status": "placed"}));
         call(&mut c, Some(alex), "place", json!({"board_id": board_id, "part_ids": [of_line(23)[0]], "status": "problem", "note": "pin 3 bent"}));
         // a planned and an archived project for the home page
-        // serial numbers: an EM build with S/N 1, an FM build with S/N 2-3; ＋ adds the next S/N
-        let em = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg"), "model": "EM", "serials": ["S/N 1"]}))["id"].as_i64().unwrap();
-        let fm = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg"), "model": "FM", "serials": ["S/N 2", "S/N 3"]}))["id"].as_i64().unwrap();
-        call(&mut c, Some(sina), "board_add", json!({"project_id": fm, "serial": ""}));
-        let sn = |c: &mut Connection, id: i64| call(c, None, "project", json!({"id": id}))["boards"].as_array().unwrap().iter().map(|b| b["serial"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(sn(&mut c, em), ["S/N 1"]);
-        assert_eq!(sn(&mut c, fm), ["S/N 2", "S/N 3", "S/N 4"]);
-        let listed = call(&mut c, None, "projects", json!({}));
-        let row = listed.as_array().unwrap().iter().find(|p| p["id"] == fm).unwrap();
-        assert_eq!(row["model"], "FM");
-        assert_eq!(row["serials"], "S/N 2|S/N 3|S/N 4");
-        call(&mut c, Some(sina), "project_delete", json!({"id": em}));
-        call(&mut c, Some(sina), "project_delete", json!({"id": fm}));
         let pl = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg")}))["id"].as_i64().unwrap();
         call(&mut c, Some(sina), "project_update", json!({"id": pl, "name": "Adaptor", "revision": "Rev B", "target_date": "2027-01-15", "notes": ""}));
         let old = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg")}))["id"].as_i64().unwrap();

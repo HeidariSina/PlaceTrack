@@ -113,6 +113,7 @@ pub fn open(path: &Path) -> Result<Connection, String> {
         ("projects", "bom_file", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "board_name", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "model", "TEXT NOT NULL DEFAULT ''"),
+        ("projects", "mode", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "folder_id", "INTEGER REFERENCES folders(id) ON DELETE SET NULL"),
         ("projects", "sort", "INTEGER NOT NULL DEFAULT 0"),
     ] {
@@ -124,5 +125,28 @@ pub fn open(path: &Path) -> Result<Connection, String> {
             c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}")).map_err(|e| e.to_string())?;
         }
     }
+    // the pick-and-place library: its own database next to this one (pnp.db), so a shared folder shares it too
+    let pnp = path.with_file_name("pnp.db");
+    c.execute("ATTACH DATABASE ?1 AS pnp", [pnp.to_string_lossy().to_string()])
+        .map_err(|e| format!("Could not open the PnP library {}: {e}", pnp.display()))?;
+    c.execute_batch(PNP_SCHEMA).map_err(|e| format!("Could not prepare the PnP library: {e}"))?;
     Ok(c)
 }
+
+/// What the pick-and-place machine can place. kind: R, C, L or X (other, matched by part number);
+/// sizes kept both ways (imperial 0402 = metric 1005); value_num is the value in base units for matching.
+const PNP_SCHEMA: &str = "
+PRAGMA pnp.journal_mode=DELETE;
+CREATE TABLE IF NOT EXISTS pnp.items(
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'X',
+  value TEXT NOT NULL DEFAULT '',
+  value_num REAL,
+  size_imp TEXT NOT NULL DEFAULT '',
+  size_met TEXT NOT NULL DEFAULT '',
+  mpn TEXT NOT NULL DEFAULT '',
+  feeder TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  created TEXT NOT NULL DEFAULT ''
+);
+";

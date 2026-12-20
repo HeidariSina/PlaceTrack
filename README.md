@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.5.0** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.6.0** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -88,6 +88,21 @@ the pad numbers in the IPC-2581 file, so it shows even where the silkscreen dot 
 clearance. Settings → *Pin 1 marker*: all parts, only the selected row, or off. Two-pin parts get it only when they
 are polarised (designator D…/LED…, or diode / LED / tantalum / electrolytic in the BOM).
 
+## Pick-and-place machine (PnP)
+
+**🤖 PnP library** (top bar) lists what the machine can place: resistors, capacitors and inductors by **value and
+size**, other parts by **part number**, with feeder / slot and notes. Enter the size once, as **Imperial** (0402) or
+**Metric** (1005); the other is filled in (01005 = 0402 metric, 0402 = 1005, 0603 = 1608, 0805 = 2012, 1206 = 3216,
+1210 = 3225 …). Values are read in any usual way: 10k, 4k7, 2.2K, 100n, 100nF, 4.7u, 10R. **From a board** lists the
+resistors, caps and inductors of a board that are not in the library yet, with their sizes read from the footprint
+(IPC names like `RESC1005…` are metric, `(0402)` or a bare `0603` imperial); one click adds them.
+
+**Start assembly** first asks: **Full manual** or **Manual + PnP**, and shows how many rows and parts would go on the
+machine (also switchable in the Plan tab). With PnP, the BOM list shows the machine's rows first (blue **PnP** chip
+with the feeder) and the rows by hand below; unplaced machine parts are blue on the board. After the machine run,
+**🤖 Machine done** marks all machine parts of the side placed, and KIP-2 asks **5a / 11a: check the machine-placed
+parts** before placing by hand. Those two items count only on boards assembled with PnP.
+
 ## KIP-2 checklist and report
 
 Every assembly (physical board) has its own **KIP-2** tab: the company checklist EMM-PRJ-KIP-2 on one page —
@@ -114,6 +129,7 @@ Like Jarvis, the data lives in its own folder, `DB/`, next to `bin/`, as two dat
 | File | Contents |
 |---|---|
 | `DB/projects.db` | Projects, boards, BOM rows, parts, assemblies, who placed what, history, people, shared rules |
+| `DB/pnp.db` | The PnP library: what the pick-and-place machine can place (next to the projects database, so a shared folder shares it too) |
 | `DB/settings.db` | This PC only: who you are, which projects database, your preferences |
 
 A `PlaceTrack.exe` copied anywhere else (for example onto a shared drive) keeps its own `DB` folder right next
@@ -153,6 +169,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.6.0 | 2026-12-20 | Pick-and-place machine: PnP library in its own `DB/pnp.db` (value + size, imperial and metric converted both ways, or part number; feeder), add missing parts from a board; at Start assembly choose Full manual or Manual + PnP; machine rows first and blue on the board, **Machine done** button; KIP-2 items 5a / 11a check the machine parts before placing by hand |
 | 0.5.0 | 2026-12-20 | Pin 1 marker: a cyan dot on pin 1 of ICs, transistors, connectors and polarised parts, from the pad numbers (shows even without a silkscreen dot); Settings: all parts, selected row or off |
 | 0.4.2 | 2026-12-20 | Placing never takes a part off again (↺ Clear or Ctrl+Z do that); not-fitted (DNP) parts shown in purple with a cross; KIP-2 pop-ups don't close on a click beside them; Plan panel fields fit (target date no longer pushes it sideways) |
 | 0.4.1 | 2026-12-20 | Serial numbers instead of a number of assemblies (`1`, `2-3`, `1, 4, 7`), next free S/N suggested, duplicates warned; top bar shows **Generate report** when every KIP-2 item is answered, otherwise **KIP-2 needs your input** with the count; model buttons in the Plan tab no longer overflow |
