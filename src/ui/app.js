@@ -739,7 +739,7 @@ function kipAsk({ boards, board, title, intro, items, go, later = 'Later', cance
       if (sel) sel.onchange = () => { bid = +sel.value; load(); };
       const quit = () => { close(); finish(cancel ? null : { board: bid, go: false }); };
       $$('[data-close]', box).forEach(b => (b.onclick = quit));
-      $('#modal').onmousedown = ev => { if (ev.target === $('#modal')) quit(); };
+      $('#modal').onmousedown = null; // a click beside the window must not close the checklist
       $('#modal').onEsc = quit;
       $('#ksSkip', box).onclick = () => { close(); finish({ board: bid, go: false }); };
       $('#ksGo', box).onclick = async () => {
@@ -1138,7 +1138,7 @@ function renderAssemble(body) {
         <button id="byUser" title="Color placed parts by the person who placed them">Color by person</button>
         <button id="fabT" title="Show the assembly drawing layer">Assembly layer</button>
         <div class="spacer"></div>
-        <div class="legend"><span><i style="background:#ff4848"></i>to place</span><span><i style="background:#2ecc71"></i>placed</span><span><i style="background:#ff9f1c"></i>problem</span></div>
+        <div class="legend"><span><i style="background:#ff4848"></i>to place</span><span><i style="background:#2ecc71"></i>placed</span><span><i style="background:#ff9f1c"></i>problem</span><span><i style="background:#c792ff"></i>not fitted (DNP)</span></div>
       </div>
       <div class="canvas-wrap"><canvas id="cv"></canvas></div>
       <div class="linebar" id="lineBar"></div>
@@ -1155,6 +1155,7 @@ function renderAssemble(body) {
     S.bv = new BoardView({
       state: ref => {
         const part = S.P.partByRef.get(ref); if (!part) return {};
+        if (part.dnp) return { st: 'dnp' };
         const s = S.pl.get(part.id); if (!s) return {};
         const u = user(s.user_id);
         return { st: s.status, color: u && u.color };
@@ -1374,10 +1375,10 @@ async function placeCurrent() {
   if (S.ref != null) {
     const cur = S.pl.get(S.ref);
     ids = [S.ref];
-    if (cur && cur.status === 'placed') { await setStatus(ids, 'clear'); return; }
+    if (cur && cur.status === 'placed') { alreadyPlaced(); return; }
   } else {
     const open = parts.filter(p => (S.pl.get(p.id) || {}).status !== 'placed').map(p => p.id);
-    if (!open.length) { await setStatus(parts.map(p => p.id), 'clear'); return; }
+    if (!open.length) { alreadyPlaced(); if (pref('autoNext')) advanceLine(); return; }
     ids = open;
   }
   if (await setStatus(ids, 'placed')) {
@@ -1406,10 +1407,13 @@ function sideDoneToast(side) {
   else toast('All rows in this view are placed 🎉', 'ok');
 }
 
+/** double-click on a part: place it; a placed part stays placed (↺ Clear or Ctrl+Z takes it off) */
 async function togglePart(id) {
   const cur = S.pl.get(id);
-  await setStatus([id], cur && cur.status === 'placed' ? 'clear' : 'placed');
+  if (cur && cur.status === 'placed') { alreadyPlaced(); return; }
+  await setStatus([id], 'placed');
 }
+function alreadyPlaced() { toast('Already placed. To take it off: ↺ Clear, or Ctrl+Z right after placing.'); }
 
 function problemCurrent() {
   const ids = currentIds(); if (!ids.length || S.line === 'dnp') return;

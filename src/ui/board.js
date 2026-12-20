@@ -16,6 +16,8 @@ const COL = {
   targetEdge: '#ff6b6b',
   problemEdge: '#ffb347',
   doneEdge: '#3ee08a',
+  dnp: 'rgba(190,120,255,0.30)',
+  dnpEdge: '#c792ff',
   sel: '#ffd166',
 };
 
@@ -283,6 +285,11 @@ class BoardView {
       if (q.s !== p.side) continue;
       const s = this.opts.state(q.r); st.set(q.r, s);
       if (!s.st) continue;
+      if (s.st === 'dnp') { // not fitted: purple, dashed edge
+        ctx.fillStyle = COL.dnp; ctx.fill(q.path);
+        ctx.strokeStyle = COL.dnpEdge; ctx.lineWidth = px(1.6); ctx.setLineDash([px(4), px(3)]); ctx.stroke(q.path); ctx.setLineDash([]);
+        continue;
+      }
       ctx.fillStyle = s.st === 'problem' ? COL.problem : (this.colorByUser && s.color ? hexA(s.color, 0.55) : COL.placed);
       ctx.fill(q.path);
     }
@@ -295,10 +302,10 @@ class BoardView {
       for (const r of hl) {
         const q = this.parts.get(r); if (!q || q.s !== p.side) continue;
         const s = st.get(r) || {};
-        ctx.fillStyle = s.st === 'placed' ? 'rgba(46,204,113,0.5)' : s.st === 'problem' ? COL.problem : COL.target;
+        ctx.fillStyle = s.st === 'dnp' ? 'rgba(190,120,255,0.55)' : s.st === 'placed' ? 'rgba(46,204,113,0.5)' : s.st === 'problem' ? COL.problem : COL.target;
         ctx.fill(q.path);
         const pads = S.padsBy.get(r); if (pads) { ctx.fillStyle = COL.padHi; ctx.fill(pads); }
-        ctx.strokeStyle = s.st === 'placed' ? COL.doneEdge : s.st === 'problem' ? COL.problemEdge : COL.targetEdge;
+        ctx.strokeStyle = s.st === 'dnp' ? COL.dnpEdge : s.st === 'placed' ? COL.doneEdge : s.st === 'problem' ? COL.problemEdge : COL.targetEdge;
         ctx.lineWidth = px(2); ctx.stroke(q.path);
       }
     }
@@ -321,13 +328,19 @@ class BoardView {
       const w = Math.abs(bx - ax), h = Math.abs(by - ay);
       const X = (ax + bx) / 2, Y = (ay + by) / 2;
       if (X < p.x - 50 || X > p.x + p.w + 50 || Y < -50 || Y > this.H + 50) continue;
+      const dnp = (st.get(q.r) || {}).st === 'dnp';
+      if (dnp && w > 6 && h > 6) { // not fitted: a cross over the part
+        ctx.strokeStyle = COL.dnpEdge; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(Math.min(ax, bx), Math.min(ay, by)); ctx.lineTo(Math.max(ax, bx), Math.max(ay, by));
+        ctx.moveTo(Math.max(ax, bx), Math.min(ay, by)); ctx.lineTo(Math.min(ax, bx), Math.max(ay, by)); ctx.stroke();
+      }
       if (big) continue; // drawn last, on top
       if (!this.showLabels) continue;
       const fs = Math.min(h * 0.45, w * 0.3, 15) * this.labelScale;
       if (fs < 7) continue;
       ctx.font = `${fs.toFixed(1)}px Consolas, monospace`;
       if (ctx.measureText(q.r).width > w * 0.95) continue;
-      ctx.fillStyle = hl.size ? 'rgba(200,205,214,0.35)' : 'rgba(225,229,235,0.75)';
+      ctx.fillStyle = dnp ? COL.dnpEdge : hl.size ? 'rgba(200,205,214,0.35)' : 'rgba(225,229,235,0.75)';
       ctx.fillText(q.r, X, Y);
     }
     const pill = (q, color) => {
@@ -344,7 +357,7 @@ class BoardView {
     for (const r of hl) {
       const q = this.parts.get(r); if (!q || q.s !== p.side) continue;
       const s = st.get(r) || {};
-      pill(q, s.st === 'placed' ? COL.doneEdge : s.st === 'problem' ? COL.problemEdge : COL.targetEdge);
+      pill(q, s.st === 'dnp' ? COL.dnpEdge : s.st === 'placed' ? COL.doneEdge : s.st === 'problem' ? COL.problemEdge : COL.targetEdge);
     }
     if (this.selRef) { const q = this.parts.get(this.selRef); if (q && q.s === p.side) pill(q, COL.sel); }
   }

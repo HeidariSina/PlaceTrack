@@ -195,13 +195,14 @@ canvas#cv.dragging { cursor: grabbing; }
 
 /* plan */
 .plan { height: 100%; display: flex; min-height: 0; }
-.plan-side { width: 360px; flex: none; padding: 14px; overflow: auto; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 14px; background: var(--bg2); }
+.plan-side { width: 360px; flex: none; padding: 14px; overflow-y: auto; overflow-x: hidden; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 14px; background: var(--bg2); }
 .box { background: var(--bg3); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; }
 .box h3 { margin: 0; font-size: 14px; }
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field label { font-size: 12px; }
 .field-row { display: flex; gap: 8px; align-items: center; }
-.field-row > * { flex: 1; }
+.field-row > * { flex: 1; min-width: 0; }
+.field > input, .field > select, .field > textarea { min-width: 0; width: 100%; box-sizing: border-box; }
 .plan-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .assign-bar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--bg2); flex-wrap: wrap; }
 .assign-bar input[type=number] { width: 70px; }
@@ -567,7 +568,7 @@ input.need { border-color: var(--bad) !important; box-shadow: 0 0 0 2px color-mi
 .model.m-EM { color: #ffb454; }
 .model.m-FM { color: #ff6b8b; }
 .model-seg { display: flex; width: 100%; }
-.model-seg button { flex: 1; min-width: 0; white-space: nowrap; padding-left: 6px; padding-right: 6px; }
+.model-seg button { flex: 1 1 auto; min-width: 0; white-space: nowrap; padding-left: 8px; padding-right: 8px; }
 .seg.need { outline: 2px solid var(--bad); outline-offset: 2px; border-radius: 8px; }
 .sn-hint { font-size: 12px; margin-top: 4px; min-height: 16px; }
 .sn-hint .bad { color: var(--bad); }

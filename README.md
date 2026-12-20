@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.4.1** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.4.2** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -148,6 +148,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.4.2 | 2026-12-20 | Placing never takes a part off again (↺ Clear or Ctrl+Z do that); not-fitted (DNP) parts shown in purple with a cross; KIP-2 pop-ups don't close on a click beside them; Plan panel fields fit (target date no longer pushes it sideways) |
 | 0.4.1 | 2026-12-20 | Serial numbers instead of a number of assemblies (`1`, `2-3`, `1, 4, 7`), next free S/N suggested, duplicates warned; top bar shows **Generate report** when every KIP-2 item is answered, otherwise **KIP-2 needs your input** with the count; model buttons in the Plan tab no longer overflow |
 | 0.4.0 | 2026-12-20 | KIP-2 checklist per assembly (one page, Yes/No with reasons, action items) and an A4 PDF report with signature dates; KIP-2 steps pop up during assembly (incoming inspection, solder paste, reflow after each side, second side); board model BB / EM / FM chosen when the board is created, sets the reflow class; right-click menu on project and board cards (delete is there); Start assembly opens the board |
 | 0.3.0 | 2026-12-19 | Data in a `DB` folder next to `bin\` as two databases: `projects.db` (projects, boards, who placed what) and `settings.db` (this PC); nothing in %APPDATA% any more; the old `data\placetrack.db` and settings move there on the first start |
