@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.6.3** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.6.4** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -95,7 +95,7 @@ One board design can be built several times for different purposes: say **S/N 1 
 the Plan tab): enter the serial numbers (`2-3`) and choose **BB / EM / FM** for them. Each S/N keeps its own model
 (changeable in the Plan tab), placements and KIP-2 form; the reflow class and the report follow the S/N's model.
 Switching to an S/N that has not started pops up its own KIP-2 incoming inspection (and then the solder paste); so does its first placed part if you skipped it. Adding S/N to an assembled board puts it back to *planned*; the finished S/N keep their records. Switch between the
-S/N with the **Assemblies** row under the board's top bar.
+S/N with the **Assemblies** row under the board's top bar. Right-click an S/N to rename it, change BB / EM / FM or remove it.
 
 ## Pick-and-place machine (PnP)
 
@@ -178,6 +178,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.6.4 | 2026-12-20 | Right-click an S/N (Assemblies row or Plan tab): rename, BB / EM / FM, add, remove (at least one S/N stays; not on an assembled board); a new S/N added during assembly asks its incoming inspection right away |
 | 0.6.3 | 2026-12-20 | Every S/N gets its own KIP-2 incoming inspection (then solder paste): when you switch to an S/N that has not started, or at its first placed part |
 | 0.6.2 | 2026-12-20 | One board, several purposes: BB / EM / FM per S/N; **＋ Add assemblies (S/N)…** (right-click, board bar, Plan) adds S/N later, an assembled board goes back to planned; Assemblies row with S/N tabs to switch; KIP-2 reflow class and report follow the S/N's model; clean dropdown arrows |
 | 0.6.1 | 2026-12-20 | Full manual / Manual + PnP asked right after a new board, before planning; machine rows go to the 🤖 PnP machine, not to people (assigning skips them); PnP box on the board page (switch, machine rows, rows missing from the library with ＋); machine-placed parts solid blue, waiting ones light blue dashed, hand-placed stay green |

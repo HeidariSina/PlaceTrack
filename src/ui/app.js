@@ -1144,7 +1144,7 @@ function renderProject() {
     <div class="sn-bar"><span class="sn-lbl">Assemblies</span>
       <div class="sn-tabs" title="Which physical board (S/N) you are working on">${boards.map(b => { const m = snModel(b, p); return `<button data-sn="${b.id}" class="${b.id === S.boardId ? 'on' : ''}">${esc(b.serial)}${m ? `<span class="model m-${m}">${esc(m)}</span>` : ''}</button>`; }).join('')}</div>
       <button class="ghost sn-add" id="snAdd" title="More boards of this design later, e.g. FM after the EM tests">＋ Add S/N</button>
-      <span class="faint sn-help">click an S/N to switch · placements and KIP-2 are kept per S/N</span></div>
+      <span class="faint sn-help">click an S/N to switch · right-click to rename, change BB / EM / FM or remove</span></div>
     <div class="proj-body" id="tabBody"></div></div>`;
   $('#back').onclick = () => showHome(false, p.folder_id || 0);
   const pf = folderOf(p.folder_id);
@@ -1157,6 +1157,7 @@ function renderProject() {
     S.boardId = v; S.undo = []; await loadPlacements(); renderProject();
     if (S.P.project.state === 'assembly' && !S.pl.size) await kipIncoming(v); // a new S/N starts with its own incoming inspection
   }));
+  $$('[data-sn]').forEach(b => (b.oncontextmenu = ev => snMenu(ev, +b.dataset.sn)));
   if ($('#snAdd')) $('#snAdd').onclick = () => addAssemblies(p.id);
   renderTab();
 }
@@ -1665,6 +1666,7 @@ function renderPlan(body) {
     };
   });
   $('#addBoard').onclick = () => addAssemblies(pid);
+  $$('.brow[data-b]').forEach(r => (r.oncontextmenu = ev => { if (!ev.target.closest('input, select')) snMenu(ev, +r.dataset.b); }));
   $$('.brow[data-b] [data-bm]').forEach(sel => (sel.onchange = async () => { await call('board_model', { id: +sel.closest('.brow').dataset.b, model: sel.value }); toast('Saved', 'ok'); await reloadProject(); }));
 
   const assign = async (ids, userId) => {
@@ -1699,6 +1701,40 @@ function renderPlan(body) {
   updPick();
 }
 
+/** right-click on an S/N: rename, what it is for, remove */
+function snMenu(ev, bid) {
+  const P = S.P, p = P.project, b = P.boards.find(x => x.id === bid); if (!b) return;
+  const ro = p.state === 'done', m = snModel(b, p);
+  ctxMenu(ev, [
+    { label: '✎ Rename…', run: () => renameSn(b) },
+    ...MODELS.map(([k, l]) => ({ label: `${m === k ? '✓' : '<span style="opacity:0">✓</span>'} ${l}`, run: async () => { if (m === k) return; await call('board_model', { id: bid, model: k }); toast(`${b.serial}: ${k}`, 'ok'); await reloadProject(); } })),
+    '-',
+    { label: '＋ Add assemblies (S/N)…', run: () => addAssemblies(p.id) },
+    ro ? null : { label: '🗑 Remove this S/N…', danger: true, run: () => removeSn(b) },
+  ]);
+}
+function renameSn(b) {
+  modal(`<h2>Rename ${esc(b.serial)}</h2><input id="rnSn" value="${esc(b.serial)}">
+    <div class="modal-actions"><button data-close>Cancel</button><button class="primary" id="rnGo">Save</button></div>`, (box, close) => {
+    const i = $('#rnSn', box); i.select();
+    const go = async () => {
+      const v = i.value.trim(); if (!v) return;
+      if (S.P.boards.some(x => x.id !== b.id && x.serial === v)) { toast(`${v} is already there`, 'err'); return; }
+      await call('board_rename', { id: b.id, serial: v }); close(); await reloadProject();
+    };
+    $('#rnGo', box).onclick = go; i.onkeydown = ev => { if (ev.key === 'Enter') go(); };
+  });
+}
+async function removeSn(b) {
+  if (S.P.boards.length <= 1) { toast('A board needs at least one S/N. Delete the board instead (right-click its card).', 'err'); return; }
+  const n = (await call('placements', { board_id: b.id })).length;
+  if (!(await confirmBox(`Remove ${b.serial}?`, `${n ? `Its <b>${n}</b> placed / problem record${n > 1 ? 's' : ''} and its` : 'Its'} KIP-2 answers are deleted. The other S/N stay as they are. This cannot be undone.`, 'Remove', true))) return;
+  await call('board_delete', { id: b.id });
+  toast(`${b.serial} removed`, 'ok');
+  if (S.boardId === b.id) { S.boardId = S.P.boards.find(x => x.id !== b.id).id; S.undo = []; }
+  await reloadProject();
+}
+
 /** more S/N of a board, later and for another purpose: e.g. S/N 1 EM first, then S/N 2-3 FM after the tests */
 async function addAssemblies(pid) {
   const P = S.P && S.P.project.id === pid ? S.P : await call('project', { id: pid });
@@ -1729,7 +1765,10 @@ async function addAssemblies(pid) {
       const r = await call('boards_add', { project_id: pid, serials: sns, model: m.dataset.m });
       close();
       toast(`Added ${sns.join(', ')} (${m.dataset.m})${r.reopened ? ' · the board is planned again' : ''}`, 'ok');
-      if (S.view === 'project' && S.P && S.P.project.id === pid) { S.boardId = r.ids[0]; await reloadProject(); }
+      if (S.view === 'project' && S.P && S.P.project.id === pid) {
+        S.boardId = r.ids[0]; S.undo = []; await reloadProject();
+        if (S.P.project.state === 'assembly') await kipIncoming(r.ids[0]); // the new S/N starts with its own incoming inspection
+      }
       else { S.projects = await call('projects'); if (S.view === 'home') showHome(true); else if (S.view === 'folders') showFolders(true); }
     };
     $('#aaGo', box).onclick = go;
