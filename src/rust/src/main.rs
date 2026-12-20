@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup;
 mod db;
 mod geom;
 mod handlers;
@@ -87,6 +88,15 @@ fn main() {
     };
     tauri::Builder::default()
         .manage(AppState { conn: Mutex::new(conn), settings: Mutex::new(settings), db_error: Mutex::new(err) })
+        .setup(|app| {
+            // a backup of the data once a day (at start, then checked every 10 minutes)
+            let h = app.handle().clone();
+            std::thread::spawn(move || loop {
+                handlers::backup_daily(&h.state::<AppState>());
+                std::thread::sleep(std::time::Duration::from_secs(600));
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![api, print_pdf])
         .on_window_event(|window, event| {
             // files dragged from Explorer: the page itself can't see their paths, so pass them in

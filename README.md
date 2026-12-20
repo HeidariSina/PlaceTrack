@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.6.5** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 1.0.0** · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -97,6 +97,20 @@ the Plan tab): enter the serial numbers (`2-3`) and choose **BB / EM / FM** for 
 Switching to an S/N that has not started pops up its own KIP-2 incoming inspection (and then the solder paste); so does its first placed part if you skipped it. Adding S/N to an assembled board puts it back to *planned*; the finished S/N keep their records. Switch between the
 S/N with the **Assemblies** row under the board's top bar. Right-click an S/N to rename it, change BB / EM / FM or remove it.
 
+## Photos in the KIP-2 report
+
+**Generate report** first asks for photos (microscope, front / back side …): drop pictures or browse, give each a caption
+and the KIP item it belongs to (or *General*). They go on a **Photos** page at the end of the PDF, and the item's
+remarks say “Photo 2 (see Photos)”. Photos are copied into `DB\photos\<S/N>\` and stay with that S/N for the next
+report; ✕ removes one.
+
+## Backups
+
+Once a day (at start, then checked every 10 minutes) PlaceTrack copies the projects, the PnP library and this PC's
+settings into `DB\backups\<date time>\`; the newest 30 are kept. Photos are kept once in `DB\backups\photos\`.
+Settings → **Backups**: *Back up now*, *Restore…* (puts the projects and PnP library back; the current state is saved
+first as a backup “before restore”) and *Show in Explorer*. With a shared database the backups sit next to it.
+
 ## Pick-and-place machine (PnP)
 
 **🤖 PnP library** (top bar) lists what the machine can place: resistors, capacitors and inductors by **value and
@@ -178,6 +192,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.0.0 | 2026-12-20 | First release. Daily backups (DB\\backups, newest 30, Restore… in Settings); photos in the KIP-2 report: before the PDF, add pictures per S/N with caption and KIP item, printed on a Photos page and referenced in the item's remarks |
 | 0.6.5 | 2026-12-20 | After turning the board for the second side, the row list jumps back to the top and selects the first open row of that side |
 | 0.6.4 | 2026-12-20 | Right-click an S/N (Assemblies row or Plan tab): rename, BB / EM / FM, add, remove (at least one S/N stays; not on an assembled board); a new S/N added during assembly asks its incoming inspection right away |
 | 0.6.3 | 2026-12-20 | Every S/N gets its own KIP-2 incoming inspection (then solder paste): when you switch to an S/N that has not started, or at its first placed part |

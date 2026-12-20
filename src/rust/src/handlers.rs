@@ -109,7 +109,7 @@ pub fn settings_db() -> PathBuf {
     data_dir().join("settings.db")
 }
 
-fn open_settings() -> Option<Connection> {
+pub(crate) fn open_settings() -> Option<Connection> {
     let path = settings_db();
     let _ = std::fs::create_dir_all(path.parent()?);
     let c = Connection::open(&path).ok()?;
@@ -172,6 +172,16 @@ impl Settings {
         match &self.db_path {
             Some(p) if !p.is_empty() => PathBuf::from(p),
             _ => default_db(),
+        }
+    }
+}
+
+/// once a day: a backup of the projects, the PnP library and this PC's settings
+pub fn backup_daily(st: &AppState) {
+    let g = st.conn.lock().unwrap();
+    if let Some(c) = g.as_ref() {
+        if !crate::backup::done_today(c) {
+            let _ = crate::backup::make(c, open_settings().as_ref(), "");
         }
     }
 }
@@ -251,9 +261,47 @@ pub fn dispatch(st: &AppState, name: &str, a: &Value) -> R {
             std::process::Command::new("explorer").arg(format!("/select,{}", s(a, "path"))).spawn().map_err(e)?;
             Ok(Value::Null)
         }
+        // ------------------------------------------------ backups
+        "backups" => {
+            let g = st.conn.lock().unwrap();
+            let c = g.as_ref().ok_or("The database is not open")?;
+            let list: Vec<Value> = crate::backup::list(c).into_iter().map(|(n, size)| json!({ "name": n, "size": size })).collect();
+            Ok(json!({ "dir": crate::backup::backups_dir(c).display().to_string(), "list": list }))
+        }
+        "backup_now" => {
+            let g = st.conn.lock().unwrap();
+            let c = g.as_ref().ok_or("The database is not open")?;
+            Ok(json!(crate::backup::make(c, open_settings().as_ref(), "")?))
+        }
+        "backup_restore" => {
+            let name = s(a, "name");
+            if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+                return Err("Choose a backup".into());
+            }
+            let db_path = st.settings.lock().unwrap().db_path();
+            let mut g = st.conn.lock().unwrap();
+            let c = g.as_ref().ok_or("The database is not open")?;
+            let src = crate::backup::backups_dir(c).join(&name);
+            if !src.join("projects.db").exists() {
+                return Err("This backup is incomplete".into());
+            }
+            crate::backup::make(c, None, "before restore")?; // the current state, in case
+            *g = None; // close the database before its file is replaced
+            let restored = crate::backup::restore_files(&db_path, &src);
+            match db::open(&db_path) {
+                Ok(c) => *g = Some(c),
+                Err(err) => {
+                    *st.db_error.lock().unwrap() = Some(err.clone());
+                    return Err(err);
+                }
+            }
+            restored?;
+            Ok(Value::Null)
+        }
         "open_folder" => {
             let what = s(a, "what");
             let path = match what.as_str() {
+                "backups" => st.conn.lock().unwrap().as_ref().map(crate::backup::backups_dir).unwrap_or_else(|| data_dir().join("backups")),
                 "data" => st.settings.lock().unwrap().db_path().parent().map(PathBuf::from).unwrap_or_else(data_dir),
                 _ => exe_dir(),
             };
@@ -266,6 +314,14 @@ pub fn dispatch(st: &AppState, name: &str, a: &Value) -> R {
             set.user = oi(a, "id");
             set.save();
             Ok(Value::Null)
+        }
+        "pick_files" => {
+            let files = rfd::FileDialog::new()
+                .set_title(s(a, "title"))
+                .add_filter("Pictures", &["jpg", "jpeg", "png", "bmp", "gif", "webp"])
+                .pick_files()
+                .unwrap_or_default();
+            Ok(json!(files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()))
         }
         "pick_file" => {
             let title = s(a, "title");
@@ -618,9 +674,25 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
             Ok(Value::Null)
         }
         "project_delete" => {
+            let pid = i(a, "id")?;
+            let boards: Vec<i64> = c
+                .prepare("SELECT id FROM boards WHERE project_id = ?1")
+                .and_then(|mut st| st.query_map([pid], |r| r.get(0)).map(|it| it.filter_map(|x| x.ok()).collect()))
+                .map_err(e)?;
             c.execute("DELETE FROM projects WHERE id = ?1", [i(a, "id")?]).map_err(e)?;
+            crate::backup::forget_board_photos(c, &boards);
             Ok(Value::Null)
         }
+
+        // ------------------------------------------------ photos for the KIP-2 report (DB\\photos\\<board>\\)
+        "photos" => crate::backup::photos(c, i(a, "board_id")?),
+        "photo_add" => crate::backup::photo_add(c, i(a, "board_id")?, &s(a, "path"), &s(a, "caption"), &s(a, "item")),
+        "photo_update" => {
+            c.execute("UPDATE photos SET caption = ?2, item = ?3 WHERE id = ?1", params![i(a, "id")?, s(a, "caption"), s(a, "item")]).map_err(e)?;
+            Ok(Value::Null)
+        }
+        "photo_delete" => crate::backup::photo_delete(c, i(a, "id")?).map(|_| Value::Null),
+        "photo_data" => crate::backup::photo_data(c, i(a, "id")?),
 
         // ------------------------------------------------ KIP checklist, one per assembly (physical board)
         "kip" => Ok(json!(rows(c, "SELECT item, answer, note, user_id, ts FROM kip WHERE board_id = ?1", [i(a, "board_id")?])?)),
@@ -745,6 +817,7 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
                 return Err("A project needs at least one board".into());
             }
             c.execute("DELETE FROM boards WHERE id = ?1", [id]).map_err(e)?;
+            crate::backup::forget_board_photos(c, &[id]);
             log(c, pid, None, me, "board", &format!("removed {serial}"))?;
             Ok(Value::Null)
         }

@@ -1910,6 +1910,8 @@ function renderSettings() {
         ${st.is_default ? '' : '<button id="dbDef">Use the default</button>'}<button id="dbFolder">Show in Explorer</button></div>
     </section>
 
+    <section class="box" id="bkBox"><h3>Backups</h3><div class="faint">Loading…</div></section>
+
     <section class="box"><h3>About</h3>
       <div class="kv"><span>Version</span><span>PlaceTrack ${esc(st.version)}</span>
         <span>Program</span><span class="mono">${esc(st.exe)}</span>
@@ -1948,6 +1950,34 @@ function renderSettings() {
   $('#dbNew').onclick = () => swDb('db_new');
   const dd = $('#dbDef'); if (dd) dd.onclick = () => swDb('db_default');
   $('#dbFolder').onclick = () => call('open_folder', { what: 'data' });
+  renderBackups();
+}
+
+/** Settings → Backups: one a day, the newest 30 kept; restore puts the projects and PnP library back */
+async function renderBackups() {
+  const box = $('#bkBox'); if (!box) return;
+  let b; try { b = await call('backups'); } catch { box.innerHTML = '<h3>Backups</h3><div class="faint">The database is not open.</div>'; return; }
+  const when = n => { const m = n.match(/^(\d{4}-\d{2}-\d{2}) (\d{2})(\d{2})(\d{2})(.*)$/); return m ? `${fmtDate(m[1])} ${m[2]}:${m[3]}${m[5] ? ' ·' + esc(m[5]) : ''}` : esc(n); };
+  const mb = x => (x / 1048576).toFixed(x < 10485760 ? 1 : 0) + ' MB';
+  box.innerHTML = `<h3>Backups</h3>
+    <div class="setrow"><div>Every day PlaceTrack keeps a copy of the projects, the PnP library and this PC's settings. The newest 30 are kept.
+        <small>${b.list.length ? `Last backup: <b>${when(b.list[0].name)}</b> · ${b.list.length} backup${b.list.length > 1 ? 's' : ''}` : 'No backup yet.'} · <span class="mono">${esc(b.dir)}</span></small></div></div>
+    <div class="field-row" style="flex-wrap:wrap"><button id="bkNow">Back up now</button><button id="bkRestore" ${b.list.length ? '' : 'disabled'}>Restore…</button><button id="bkFolder">Show in Explorer</button></div>`;
+  $('#bkNow').onclick = async () => { const n = await call('backup_now'); toast('Backup made: ' + when(n), 'ok'); renderBackups(); };
+  $('#bkFolder').onclick = () => call('open_folder', { what: 'backups' });
+  $('#bkRestore').onclick = () => modal(`<h2>Restore a backup</h2>
+      <div class="dim">The projects and the PnP library go back to the moment of the backup. Everything recorded after it is replaced, so PlaceTrack first saves the current state as a backup “before restore”. This PC's settings stay as they are.</div>
+      <div class="bk-list">${b.list.map((x, k) => `<label class="bk-row"><input type="radio" name="bk" value="${k}" ${k ? '' : 'checked'}><span>${when(x.name)}</span><span class="faint">${mb(x.size)}</span></label>`).join('')}</div>
+      <div class="modal-actions"><button data-close>Cancel</button><button class="danger" id="bkGo">Restore</button></div>`, (mbox, close) => {
+    $('#bkGo', mbox).onclick = async () => {
+      const x = b.list[+$('input[name=bk]:checked', mbox).value];
+      if (!(await confirmBox('Restore this backup?', `Back to <b>${when(x.name)}</b>. Work done after it is replaced (it is saved as a backup first).`, 'Restore', true))) return;
+      close();
+      await call('backup_restore', { name: x.name });
+      toast('Restored · reloading', 'ok');
+      setTimeout(() => location.reload(), 700);
+    };
+  });
 }
 
 boot();
@@ -2153,7 +2183,7 @@ function kipReportHtml(ctx) {
     ${KIP2.sections.map(sec => `<h3>📝 ${esc(sec.title)}${sec.side && ctx.sides[sec.side] !== null ? ` <small>(${kipSideName(ctx, sec.side)})</small>` : ''}</h3>
       <table class="rp-tab"><thead><tr><th class="c-no">No.</th><th class="c-it">Inspection Item</th><th class="c-cr">Acceptance Criteria</th><th class="c-res">Result</th><th class="c-ev">Evidence / Remarks</th><th class="c-ai">AI</th></tr></thead><tbody>
       ${sec.items.map(it => `<tr class="${kipNA(ctx, it) ? 'na' : val(it.id)}"><td class="c-no">${esc(it.no ?? it.id)}</td><td class="c-it">${esc(it.t)}</td>
-        <td class="c-cr">${esc(it.c)}${it.reflow ? `:<br>${esc((KIP2.reflowClass[cls] || KIP2.reflowClass[2]).text)}` : ''}</td><td class="c-res">${res(it)}</td><td class="c-ev">${remark(it)}</td>
+        <td class="c-cr">${esc(it.c)}${it.reflow ? `:<br>${esc((KIP2.reflowClass[cls] || KIP2.reflowClass[2]).text)}` : ''}</td><td class="c-res">${res(it)}</td><td class="c-ev">${remark(it)}${photoRefs(ctx, it.id)}</td>
         <td class="c-ai">${val(it.id) === 'no' && !kipNA(ctx, it) ? '●' : ''}</td></tr>`).join('')}</tbody></table>`).join('')}
     <h3>Action Items</h3>
     <table class="rp-tab"><thead><tr><th class="c-no">ID</th><th>Description</th><th style="width:22%">Responsible</th><th style="width:14%">Due Date</th></tr></thead><tbody>
@@ -2166,6 +2196,7 @@ function kipReportHtml(ctx) {
       <tr><td>Project Manager:</td><td>${esc(val('_pm'))}</td><td>${sdate('_pm')}</td><td></td></tr>
       <tr><td>Product Assurance:</td><td>${esc(val('_pa'))}</td><td>${sdate('_pa')}</td><td></td></tr></tbody></table>
     <div class="rp-note">Note: ${esc(KIP2.note)}</div>
+    ${reportPhotosHtml(ctx)}
     <div class="rp-foot">Generated by PlaceTrack ${esc((S.settings || {}).version || '')} · ${esc(new Date().toLocaleString())}</div>
   </div>`;
 }
@@ -2180,9 +2211,83 @@ async function deleteBoard(p) {
   S.homeSel = null; showHome(false, p.folder_id || 0);
 }
 
+// ------------------------------------------------------------------ photos for the KIP-2 report (kept per S/N)
+const PHOTO_ITEMS = () => KIP_ITEMS.filter(it => !/^_/.test(it.id));
+function photoRefs(ctx, item) {
+  const n = (ctx.photos || []).map((ph, k) => (ph.item === item ? k + 1 : 0)).filter(Boolean);
+  return n.length ? `<div class="by">📷 Photo ${n.join(', ')} (see Photos)</div>` : '';
+}
+function reportPhotosHtml(ctx) {
+  const ph = ctx.photos || [];
+  if (!ph.length) return '';
+  const label = id => { const it = KIP_ITEMS.find(x => x.id === id); return it ? `Item ${esc(it.no ?? it.id) || 'IC'} · ${esc(it.t)}` : 'General'; };
+  return `<h3 class="rp-ph-h">Photos</h3><div class="rp-photos">${ph.map((p, k) => `<figure class="rp-ph"><img src="${p.data}">
+      <figcaption><b>Photo ${k + 1}</b> · ${label(p.item)}${p.caption ? `<br>${esc(p.caption)}` : ''}</figcaption></figure>`).join('')}</div>`;
+}
+
+/** before the report: add or check the photos of this S/N. Resolves to the photos (with data) or null = cancelled */
+function reportPhotos(ctx) {
+  const bid = ctx.board.id;
+  return new Promise(resolve => {
+    let done = false, list = [];
+    const dropWas = S.drop;
+    const finish = v => { if (done) return; done = true; S.drop = dropWas; resolve(v); };
+    const items = PHOTO_ITEMS().filter(it => !kipNA(ctx, it));
+    const close = modal(`<h2>Photos for the report · ${esc(ctx.board.serial)}</h2>
+      <div class="dim">Microscope photos and others go at the end of the KIP-2 report, with a caption and the item they belong to. They are kept with this S/N for the next report.</div>
+      <div class="ph-grid" id="phGrid"></div>
+      <div class="ph-drop" id="phDrop">📷 <b>Add photos…</b> <span class="faint">or drop pictures here (jpg, png)</span></div>
+      <div class="modal-actions"><button id="phCancel">Cancel</button><div class="spacer"></div><button class="primary" id="phGo">Generate report ▶</button></div>`,
+    async (box, closeIt) => {
+      const paint = async () => {
+        list = await call('photos', { board_id: bid });
+        $('#phGo', box).textContent = list.length ? `Generate report with ${list.length} photo${list.length > 1 ? 's' : ''} ▶` : 'Generate report without photos ▶';
+        $('#phGrid', box).innerHTML = list.map((p, k) => `<div class="ph-card" data-id="${p.id}">
+            <div class="ph-img"><span class="faint">…</span></div>
+            <div class="ph-meta"><b>Photo ${k + 1}</b>
+              <select data-item><option value="">General</option>${items.map(it => `<option value="${it.id}" ${p.item === it.id ? 'selected' : ''}>${esc(it.no ?? it.id) || 'IC'} · ${esc(it.t)}</option>`).join('')}</select>
+              <input data-cap placeholder="Caption, e.g. paste print top, U1000" value="${esc(p.caption)}"></div>
+            <button class="ghost danger ph-x" title="Remove from the report">✕</button></div>`).join('');
+        $$('.ph-card', box).forEach(el => {
+          const id = +el.dataset.id;
+          const save = () => call('photo_update', { id, caption: $('[data-cap]', el).value.trim(), item: $('[data-item]', el).value });
+          $('[data-cap]', el).onchange = save; $('[data-item]', el).onchange = save;
+          $('.ph-x', el).onclick = async () => { await call('photo_delete', { id }); paint(); };
+          call('photo_data', { id }).then(src => { const d = $('.ph-img', el); if (d) d.innerHTML = `<img src="${src}">`; }).catch(() => {});
+        });
+      };
+      const add = async paths => {
+        let n = 0;
+        for (const path of paths) { try { await call('photo_add', { board_id: bid, path, caption: '', item: '' }); n++; } catch { } }
+        if (n) await paint();
+      };
+      const dz = $('#phDrop', box);
+      dz.onclick = async () => { const ps = await call('pick_files', { title: 'Photos for the KIP-2 report' }); if (ps && ps.length) add(ps); };
+      S.drop = {
+        over: () => dz.classList.add('over'), leave: () => dz.classList.remove('over'),
+        drop: paths => { dz.classList.remove('over'); add(paths); },
+      };
+      $('#phCancel', box).onclick = () => { closeIt(); finish(null); };
+      $('#phGo', box).onclick = async () => {
+        const go = $('#phGo', box); go.disabled = true; go.textContent = 'Preparing…';
+        const out = [];
+        for (const p of list) { try { out.push({ ...p, caption: $(`.ph-card[data-id="${p.id}"] [data-cap]`, box).value.trim(), item: $(`.ph-card[data-id="${p.id}"] [data-item]`, box).value, data: await call('photo_data', { id: p.id }) }); } catch { } }
+        closeIt(); finish(out);
+      };
+      paint();
+    }, true);
+    const m = $('#modal');
+    const obs = new MutationObserver(() => { if (m.classList.contains('hidden')) { obs.disconnect(); finish(null); } });
+    obs.observe(m, { attributes: true, attributeFilter: ['class'] });
+  });
+}
+
 /** ask where (Desktop first), then print the filled-in form to PDF */
 async function kipReport(pid, boardId) {
   const ctx = await kipContext(pid, boardId);
+  const photos = await reportPhotos(ctx);
+  if (!photos) return;
+  ctx.photos = photos;
   const name = ctx.ref + (ctx.P.boards.length > 1 ? '_' + ctx.board.serial.replace(/\s+/g, '-') : '');
   const path = await call('report_path', { name });
   if (!path) return;
