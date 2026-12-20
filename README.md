@@ -211,3 +211,7 @@ Still in development.
 | 0.2.1 | 2026-12-19 | Projects page first: project cards (ADA, HRT, …) you drag to reorder, each holding boards of any version and number of assemblies; drag boards between projects; breadcrumbs; optional label per board |
 | 0.2.0 | 2026-12-19 | New dashboard: board cards with a picture of the board on the left; the chosen project on the right with its board (top and bottom, placed parts in green), progress, BOM rows, parts, assemblies, problems, target date, who does what and recent activity. Note flag removed from BOM rows |
 | 0.1.0 | 2026-12-19 | Order BOM (Excel) drives the assembly row by row, IPC-2581 supplies the drawing; TOP / BOTTOM assembly; New project dialog with project name, board name, board version, number of assemblies and drag and drop cards; checks BOM against board (missing parts, extra parts, side differences); one-column home page; Settings (this PC and shared rules); Replace BOM; who did what report and CSV export |
+
+## License
+
+Copyright © 2026 Sina Heidari and Engineering Minds Munich GmbH. Proprietary and confidential; see [`LICENSE`](LICENSE). The license text is also shown in the app under **Settings → About → License…**.

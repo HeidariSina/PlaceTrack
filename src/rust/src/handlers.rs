@@ -261,6 +261,8 @@ pub fn dispatch(st: &AppState, name: &str, a: &Value) -> R {
             std::process::Command::new("explorer").arg(format!("/select,{}", s(a, "path"))).spawn().map_err(e)?;
             Ok(Value::Null)
         }
+        // ------------------------------------------------ license (built into the exe)
+        "license" => Ok(json!(include_str!("../../../LICENSE"))),
         // ------------------------------------------------ backups
         "backups" => {
             let g = st.conn.lock().unwrap();

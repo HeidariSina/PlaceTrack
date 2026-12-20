@@ -678,3 +678,6 @@ td select { padding-right: 26px; background-position: right 8px center; }
 .bk-list { display: flex; flex-direction: column; gap: 2px; margin: 12px 0; max-height: 46vh; overflow: auto; }
 .bk-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
 .bk-row:hover { background: var(--bg3); }
+
+/* license text in Settings → About */
+.license { white-space: pre-wrap; font: 12px/1.5 Consolas, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; max-height: 60vh; overflow: auto; margin: 0; }

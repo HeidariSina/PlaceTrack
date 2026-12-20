@@ -88,6 +88,12 @@ function ranges(nums) {
 }
 
 // ------------------------------------------------------------------ modal
+/** the LICENSE file, as built into the exe */
+async function showLicense() {
+  const text = await call('license');
+  modal(`<h2>License</h2><pre class="license">${esc(text || '')}</pre>
+    <div class="modal-actions"><button data-close>Close</button></div>`, null, true);
+}
 function modal(html, onMount, wide) {
   const m = $('#modal'), box = $('#modalBox');
   box.innerHTML = html; box.classList.toggle('wide', !!wide); m.classList.remove('hidden'); m.onEsc = null;
@@ -1929,12 +1935,15 @@ function renderSettings() {
     <section class="box"><h3>About</h3>
       <div class="kv"><span>Version</span><span>PlaceTrack ${esc(st.version)}</span>
         <span>Program</span><span class="mono">${esc(st.exe)}</span>
-        <span>This PC's settings</span><span class="mono">${esc(st.settings_file)}</span></div>
+        <span>This PC's settings</span><span class="mono">${esc(st.settings_file)}</span>
+        <span>Copyright</span><span>© 2026 Sina Heidari and Engineering Minds Munich GmbH · proprietary and confidential</span></div>
+      <div><button id="sLic">License…</button></div>
     </section>
   </div></div>`;
 
   $('#sBack').onclick = () => (S.back && S.back.project ? openProject(S.back.project) : S.back === 'home' ? showHome() : showFolders());
   $('#sMe').onclick = openWhoAmI;
+  $('#sLic').onclick = showLicense;
   $$('.seg[data-pref]').forEach(g => $$('button', g).forEach(b => (b.onclick = async () => {
     const raw = b.dataset.v, v = raw === 'true' ? true : raw === 'false' ? false : raw;
     await setPref(g.dataset.pref, v); renderSettings();

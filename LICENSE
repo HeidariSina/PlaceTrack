@@ -1,0 +1,203 @@
+# PlaceTrack – Proprietary License (based on the Engineering Minds Munich GmbH Proprietary License)
+
+**Version 1.1 – 2026-11-30, sections 1 to 3 adapted for PlaceTrack on 2026-12-20**
+**SPDX-License-Identifier:** `LicenseRef-EMM-Proprietary`
+
+Copyright (c) Sina Heidari (author) and Engineering Minds Munich GmbH, Gollierstr. 70,
+80339 München, Germany (Amtsgericht München, HRB 245589). All rights reserved.
+
+**PROPRIETARY AND CONFIDENTIAL – NOT FOR USE WITH AI SYSTEMS (see section 7)**
+
+---
+
+## 1. Scope
+
+1. This license applies to the **Work**: the software _PlaceTrack_ (a program for
+   planning and tracking the hand assembly of printed circuit boards) in source code and
+   binary form, its documentation, and everything that is stored, delivered or
+   installed together with this license file: the folder that contains this file and
+   all its subfolders, an archive, a data carrier, a download, a device or a system
+   image. It also covers every file whose header refers to this license.
+2. It covers every later version and every change of the Work, by either Owner.
+3. **Not covered** are Third-Party Components (section 8). A subfolder that contains
+   its own license file is governed by that file. Data that users put into the Work or
+   that it produces (BOMs, board files, assembly records, reports) is not part of the
+   Work; it stays with whoever it belonged to.
+
+## 2. Definitions
+
+- **"Owners"**: Sina Heidari and Engineering Minds Munich GmbH, and their legal
+  successors. **"Owner"**: either of them. Wherever sections 4 to 12 name **"EMM"**
+  as the holder of rights or as the one who gives permission, this means **both
+  Owners**; for a sale, section 3.4 applies.
+- **"EMM"**: Engineering Minds Munich GmbH, Munich, Germany, and its legal
+  successors.
+- **"Work"**: as defined in section 1, in source code or binary form, including
+  every copy, part, change and later version.
+- **"Third-Party Components"**: everything in or delivered with the Work that
+  was not created by or for the Owners, for example open-source software, vendor
+  libraries and drivers.
+- **"Agreement"**: a separate written contract between the Owners, or between an
+  Owner and the Recipient (for example a delivery contract or a non-disclosure
+  agreement).
+- **"Recipient"**: every person or company, other than the Owners, that receives,
+  sees or uses the Work, and its employees and sub-contractors.
+- **"AI System"**: every artificial-intelligence or machine-learning system or
+  service. Examples are large language models, chat bots, code assistants and
+  code completion tools, AI agents, and training, fine-tuning, embedding or
+  search ("RAG") services, whether they run in the cloud or locally.
+
+## 3. Ownership
+
+1. **Origin:** Sina Heidari built the Work in his free time and on his own initiative,
+   for himself and for EMM; it was not created in the performance of his duties as an
+   employee of EMM or on EMM's instructions. He is its author and maintains it.
+2. **Joint rights:** Sina Heidari and EMM jointly hold all rights in the Work. Each
+   Owner may use, copy, change and develop it for its own purposes, free of charge and
+   without the other's consent. EMM may use it on any number of computers by any
+   number of people, also through contractors; Sina Heidari may use it also after he
+   leaves EMM. The paragraph "Work for EMM" in section 5 does not apply to Sina
+   Heidari for the Work.
+3. **Every change belongs to both:** all changes, extensions and new versions, made by
+   either Owner in working time or free time, belong to both Owners jointly. New
+   versions fall under this license automatically.
+4. **Not for sale without both:** neither Owner may sell, license, rent or otherwise
+   give the Work, a changed version of it or a product that contains it to a third
+   party **without the written agreement of the other Owner** (an e-mail exchange is
+   enough). The terms of each such sale are agreed case by case. Using the Work to
+   provide an Owner's own services is not a sale.
+5. **Personal use by EMM staff:** every person working for EMM may run the Work free of
+   charge for personal use, while working for EMM and in the version EMM provides; this
+   does not include changing, copying on to others, selling or passing it on.
+6. **No end date:** both Owners keep their rights if Sina Heidari leaves EMM or the
+   cooperation ends; section 3.4 continues to apply.
+7. Details are set out in a written agreement signed by both Owners, which prevails
+   over this license.
+
+## 4. Confidentiality
+
+The Work, especially its source code and design files, is **confidential**. The
+Recipient keeps it secret and protects it at least as carefully as its own
+confidential information. The Recipient gives it only to its employees who need
+it for the purpose allowed by EMM and who are bound to the same confidentiality.
+The duty of confidentiality has no time limit and continues after this license
+or any Agreement has ended.
+
+## 5. No rights without permission
+
+Access to the Work, or possession of it, gives **no right to use it**. All
+rights are reserved by EMM. Rights exist only as far as EMM grants them in
+writing (an Agreement), and only for the purpose stated there.
+
+**Product use:** if EMM delivers the Work in binary form as part of a product
+(for example installed on a computer, programmed into a microcontroller or an
+FPGA, or as a system image), the buyer and the user of that product may use this
+binary Work **only to operate that product**, as long as no Agreement says
+otherwise. Operating the product is the **only** right they have: everything in
+sections 6 and 7 stays forbidden for them, for example decoding, reading back,
+copying or cloning the Work or the product, and giving it to an AI System.
+
+**Work for EMM:** employees, freelancers, contractors and other people who work
+for EMM may use the Work **only for their work for EMM** and only while they
+work for EMM. They have **no rights of their own** in the Work, also not in
+parts they created themselves: all rights of use belong to EMM (in Germany,
+§ 69b UrhG for employees; for others, their contract with EMM). When their work
+for EMM ends, every right to use the Work ends. They must then delete or return
+all copies (on private devices, private storage, private accounts and in AI
+Systems) and confirm this to EMM in writing on request. Their duty of
+confidentiality (section 4) continues after their work for EMM has ended.
+
+## 6. What is not allowed
+
+Without the prior written permission of EMM the Recipient must not:
+
+1. copy, change, translate, merge, or make derived works from the Work;
+2. publish, distribute, sell, rent, lend, sub-license or give the Work to anyone
+   else, in any form;
+3. reverse-engineer, decompile, disassemble or read back the Work (including
+   reading back or analysing a programmed device or bitstream), except where the
+   law allows it and the law cannot be overridden by a contract (for example, in
+   Germany, §§ 69d and 69e UrhG);
+4. remove or change copyright notices, license notices or markings in the Work;
+5. use the Work to develop a competing product.
+
+## 7. Artificial intelligence: forbidden
+
+1. The Recipient must **not** give the Work, or any part of it, to an **AI
+   System**. This means it must not upload, paste, type in, attach, index or
+   otherwise make the Work available to an AI System. This applies to source
+   code, design files, binaries, documentation, logs, screenshots and
+   descriptions that reveal the content of the Work.
+2. The Work must **not** be used to **train, fine-tune, test or evaluate** an AI
+   System, or as a data source for one.
+3. **Text and data mining:** EMM expressly reserves all rights of text and data
+   mining in the Work (§ 44b (3) UrhG, Art. 4 (3) of Directive (EU) 2019/790).
+4. **Exception:** AI tools that EMM itself has approved in writing for its own
+   development work, used by EMM or on EMM's behalf. Such approval does not give
+   any right to the tool's provider.
+5. Any use against this section 7 is a breach of this license and of EMM's
+   confidentiality.
+
+## 8. Third-party components
+
+1. Third-Party Components keep **their own licenses**. For them their own
+   license applies, not this license. They are identified by their own copyright
+   or license notices, by a license file in their folder, or by a list delivered
+   with the Work (for example a `THIRD_PARTY_NOTICES` file, the license manifest
+   of a system image, or the "About" window of a program).
+2. **Vendor tools and IP:** designs and code made with vendor tools (for example
+   Microchip Libero SoC, STMicroelectronics STM32CubeMX, or the tools of other
+   device vendors) contain parts that come from the vendor, such as IP cores,
+   processor-subsystem configurators, generated driver and start-up code, and
+   device libraries. These parts stay under the vendor's license terms. Those
+   terms can, for example, allow use only in the vendor's devices or require a
+   paid license. EMM's own parts in the same files, projects or bitstreams are
+   covered by this license.
+3. Nothing in this license limits rights that an open-source license (for
+   example the GNU GPL) gives for an open-source component. Where such a license
+   requires it, EMM offers the source code of that component.
+4. **EMM is not responsible for Third-Party Components.** EMM gives no warranty
+   or guarantee for them and is not liable for their errors, defects, security
+   flaws or license terms, as far as the law allows (section 9.3). Claims about
+   a Third-Party Component must be directed to its licensor or author.
+
+## 9. Warranty and liability
+
+1. The Work is provided **"as is"**, without any warranty, express or implied,
+   as far as the law allows, unless an Agreement says otherwise.
+2. EMM is not liable for damages that arise from the use of the Work or from not
+   being able to use it. This includes loss of data, profit or mission, damage
+   to hardware, and indirect or consequential damage.
+3. Sections 8.4, 9.1 and 9.2 do **not** limit liability where the law does not
+   allow a limitation. Examples are intent and gross negligence, injury to life,
+   body or health, the German Product Liability Act (Produkthaftungsgesetz), a
+   guarantee that EMM has given, and the breach of essential contractual
+   obligations (here limited to the typical, foreseeable damage).
+4. An Agreement prevails over this section.
+
+## 10. Export control
+
+The Work can be subject to export control laws, for example Regulation (EU)
+2021/821 (dual-use), German foreign-trade law (AWG / AWV) and the US Export
+Administration Regulations. The Recipient follows these laws and does not
+export, re-export or transfer the Work against them.
+
+## 11. Termination
+
+If the Recipient breaks this license, every right under it ends automatically.
+The Recipient must then stop using the Work and delete or return all copies,
+including copies in backups and in AI Systems, and must confirm this to EMM in
+writing on request. EMM's other claims, for example claims for damages or for an
+injunction, remain.
+
+## 12. Final provisions
+
+1. **Order of precedence:** a signed Agreement prevails over this license.
+2. **Law:** German law applies, excluding the UN Convention on Contracts for the
+   International Sale of Goods (CISG).
+3. **Place of jurisdiction:** Munich, Germany, where the law allows such an
+   agreement.
+4. **Severability:** if one provision is invalid, the others stay valid. The
+   invalid provision is replaced by a valid one that comes as close as possible
+   to its purpose.
+5. Changes to this license must be in writing.
