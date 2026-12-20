@@ -855,7 +855,9 @@ async function kipAfterPlace(ids) {
     const r = await kipStage(bid, key, side, A);
     if (r && r.go && key === 'side1' && twoSided()) {
       setSide(1 - side);
+      startSide(1 - side);
       if (boardStats(1 - side).placed === 0) await kipStage(bid, 'paste2', 1 - side);
+      startSide(1 - side);
     } else if (!r) sideDoneToast(side);
   } finally { S.kipBusy = false; }
 }
@@ -1344,6 +1346,17 @@ function renderBomList() {
   const pb = $('#pnpBar');
   if (pb) { pb.innerHTML = S.P.project.state === 'assembly' ? pnpBar() : ''; const b = $('#pnpDone'); if (b) b.onclick = pnpDone; }
   const go = $('#goOther'); if (go) go.onclick = ev => { ev.preventDefault(); setSide(other); };
+}
+
+/** the board was turned: back to the top of the list, on the first row with open parts on this side */
+function startSide(side) {
+  if (S.side !== side) return;
+  const open = l => l.sides[side].some(p => (S.pl.get(p.id) || {}).status !== 'placed');
+  const l = visibleLines().find(open) || visibleLines().find(x => x.sides[side].length);
+  S.line = l ? l.id : null; S.ref = null;
+  renderBomList();
+  const el = $('#bomList'); if (el) el.scrollTop = 0;
+  refreshSelection(true);
 }
 
 function selectLine(id, keepRef) {

@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.6.4** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.6.5** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -178,6 +178,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.6.5 | 2026-12-20 | After turning the board for the second side, the row list jumps back to the top and selects the first open row of that side |
 | 0.6.4 | 2026-12-20 | Right-click an S/N (Assemblies row or Plan tab): rename, BB / EM / FM, add, remove (at least one S/N stays; not on an assembled board); a new S/N added during assembly asks its incoming inspection right away |
 | 0.6.3 | 2026-12-20 | Every S/N gets its own KIP-2 incoming inspection (then solder paste): when you switch to an S/N that has not started, or at its first placed part |
 | 0.6.2 | 2026-12-20 | One board, several purposes: BB / EM / FM per S/N; **＋ Add assemblies (S/N)…** (right-click, board bar, Plan) adds S/N later, an assembled board goes back to planned; Assemblies row with S/N tabs to switch; KIP-2 reflow class and report follow the S/N's model; clean dropdown arrows |
