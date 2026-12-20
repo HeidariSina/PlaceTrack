@@ -114,6 +114,7 @@ pub fn open(path: &Path) -> Result<Connection, String> {
         ("projects", "board_name", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "model", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "mode", "TEXT NOT NULL DEFAULT ''"),
+        ("boards", "model", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "folder_id", "INTEGER REFERENCES folders(id) ON DELETE SET NULL"),
         ("projects", "sort", "INTEGER NOT NULL DEFAULT 0"),
     ] {

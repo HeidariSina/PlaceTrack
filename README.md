@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.6.1** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.6.2** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -88,6 +88,15 @@ the pad numbers in the IPC-2581 file, so it shows even where the silkscreen dot 
 clearance. Settings → *Pin 1 marker*: all parts, only the selected row, or off. Two-pin parts get it only when they
 are polarised (designator D…/LED…, or diode / LED / tantalum / electrolytic in the BOM).
 
+## More S/N later, each with its purpose
+
+One board design can be built several times for different purposes: say **S/N 1 as EM** now and, after the tests,
+**S/N 2-3 as FM**. Right-click the board card → **＋ Add assemblies (S/N)…** (or **＋ Add S/N** on the board, or in
+the Plan tab): enter the serial numbers (`2-3`) and choose **BB / EM / FM** for them. Each S/N keeps its own model
+(changeable in the Plan tab), placements and KIP-2 form; the reflow class and the report follow the S/N's model.
+Adding S/N to an assembled board puts it back to *planned*; the finished S/N keep their records. Switch between the
+S/N with the **Assemblies** row under the board's top bar.
+
 ## Pick-and-place machine (PnP)
 
 **🤖 PnP library** (top bar) lists what the machine can place: resistors, capacitors and inductors by **value and
@@ -169,6 +178,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.6.2 | 2026-12-20 | One board, several purposes: BB / EM / FM per S/N; **＋ Add assemblies (S/N)…** (right-click, board bar, Plan) adds S/N later, an assembled board goes back to planned; Assemblies row with S/N tabs to switch; KIP-2 reflow class and report follow the S/N's model; clean dropdown arrows |
 | 0.6.1 | 2026-12-20 | Full manual / Manual + PnP asked right after a new board, before planning; machine rows go to the 🤖 PnP machine, not to people (assigning skips them); PnP box on the board page (switch, machine rows, rows missing from the library with ＋); machine-placed parts solid blue, waiting ones light blue dashed, hand-placed stay green |
 | 0.6.0 | 2026-12-20 | Pick-and-place machine: PnP library in its own `DB/pnp.db` (value + size, imperial and metric converted both ways, or part number; feeder), add missing parts from a board; at Start assembly choose Full manual or Manual + PnP; machine rows first and blue on the board, **Machine done** button; KIP-2 items 5a / 11a check the machine parts before placing by hand |
 | 0.5.0 | 2026-12-20 | Pin 1 marker: a cyan dot on pin 1 of ICs, transistors, connectors and polarised parts, from the pad numbers (shows even without a silkscreen dot); Settings: all parts, selected row or off |

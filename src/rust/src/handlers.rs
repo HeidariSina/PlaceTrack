@@ -329,6 +329,7 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
                (SELECT COUNT(*) FROM lines WHERE project_id = p.id) AS nlines,
                (SELECT COUNT(*) FROM boards WHERE project_id = p.id) AS nboards,
                (SELECT GROUP_CONCAT(serial, '|') FROM boards WHERE project_id = p.id) AS serials,
+               (SELECT GROUP_CONCAT(model, '|') FROM boards WHERE project_id = p.id) AS models,
                (SELECT COUNT(*) FROM placements pl JOIN boards b ON b.id = pl.board_id JOIN parts pa ON pa.id = pl.part_id
                   WHERE b.project_id = p.id AND pl.status = 'placed' AND pa.dnp = 0) AS nplaced,
                (SELECT COUNT(*) FROM placements pl JOIN boards b ON b.id = pl.board_id WHERE b.project_id = p.id AND pl.status = 'problem') AS nproblem,
@@ -482,10 +483,11 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
                 .and_then(|v| v.as_array())
                 .map(|v| v.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).take(500).collect())
                 .unwrap_or_default();
+            c.execute("UPDATE boards SET model = ?2 WHERE project_id = ?1", params![id, s(a, "model")]).map_err(e)?;
             if let Some(first) = serials.first() {
                 c.execute("UPDATE boards SET serial = ?2 WHERE project_id = ?1", params![id, first]).map_err(e)?;
                 for sn in &serials[1..] {
-                    c.execute("INSERT INTO boards(project_id, serial, created) VALUES(?1, ?2, ?3)", params![id, sn, ts]).map_err(e)?;
+                    c.execute("INSERT INTO boards(project_id, serial, created, model) VALUES(?1, ?2, ?3, ?4)", params![id, sn, ts, s(a, "model")]).map_err(e)?;
                 }
             } else {
                 for k in 2..=count {
@@ -556,7 +558,7 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
                 "project": p,
                 "lines": rows(c, "SELECT id, row_no AS row, part_key, value, description, part_number, footprint, assignee, qty, layer, notes, order_pn, info FROM lines WHERE project_id = ?1 ORDER BY row_no", [id])?,
                 "parts": rows(c, "SELECT id, line_id, refdes, side, dnp FROM parts WHERE project_id = ?1 ORDER BY id", [id])?,
-                "boards": rows(c, "SELECT id, serial, created FROM boards WHERE project_id = ?1 ORDER BY id", [id])?,
+                "boards": rows(c, "SELECT id, serial, created, model FROM boards WHERE project_id = ?1 ORDER BY id", [id])?,
                 "geometry": geometry,
             }))
         }
@@ -689,6 +691,43 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
             let id = c.last_insert_rowid();
             log(c, pid, Some(id), me, "board", &format!("added {serial}"))?;
             Ok(json!(id))
+        }
+        // more S/N of the same board later, each with its purpose: e.g. S/N 1 EM now, S/N 2-3 FM after the tests
+        "boards_add" => {
+            let pid = i(a, "project_id")?;
+            let model = s(a, "model");
+            let serials: Vec<String> = a
+                .get("serials")
+                .and_then(|v| v.as_array())
+                .map(|v| v.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).take(500).collect())
+                .unwrap_or_default();
+            if serials.is_empty() {
+                return Err("Enter the serial number(s)".into());
+            }
+            let tx = c.transaction().map_err(e)?;
+            let ts = now();
+            let mut ids = vec![];
+            for sn in &serials {
+                tx.execute("INSERT INTO boards(project_id, serial, created, model) VALUES(?1, ?2, ?3, ?4)", params![pid, sn, ts, model]).map_err(e)?;
+                ids.push(tx.last_insert_rowid());
+            }
+            log(&tx, pid, None, me, "board", &format!("added {}{}", serials.join(", "), if model.is_empty() { String::new() } else { format!(" ({model})") }))?;
+            // an assembled board gets work again: back to planned, the finished S/N keep their records
+            let state: String = tx.query_row("SELECT state FROM projects WHERE id = ?1", [pid], |r| r.get(0)).map_err(e)?;
+            if state == "done" {
+                tx.execute("UPDATE projects SET state = 'planned', finished = NULL WHERE id = ?1", [pid]).map_err(e)?;
+                log(&tx, pid, None, me, "state", "planned")?;
+            }
+            tx.commit().map_err(e)?;
+            Ok(json!({ "ids": ids, "reopened": state == "done" }))
+        }
+        "board_model" => {
+            let id = i(a, "id")?;
+            let model = s(a, "model");
+            c.execute("UPDATE boards SET model = ?2 WHERE id = ?1", params![id, model]).map_err(e)?;
+            let (pid, serial): (i64, String) = c.query_row("SELECT project_id, serial FROM boards WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+            log(c, pid, Some(id), me, "board", &format!("{serial}: model {model}"))?;
+            Ok(Value::Null)
         }
         "board_rename" => {
             let serial = s(a, "serial");
@@ -1110,6 +1149,16 @@ mod tests {
         let sn = |c: &mut Connection, id: i64| call(c, None, "project", json!({"id": id}))["boards"].as_array().unwrap().iter().map(|b| b["serial"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(sn(&mut c, em), ["S/N 1"]);
         assert_eq!(sn(&mut c, fm), ["S/N 2", "S/N 3", "S/N 4"]);
+        // one board, different purposes: S/N 1 EM, later S/N 5-6 FM; an assembled board is planned again
+        call(&mut c, Some(sina), "project_state", json!({"id": em, "state": "done"}));
+        let r = call(&mut c, Some(sina), "boards_add", json!({"project_id": em, "serials": ["S/N 5", "S/N 6"], "model": "FM"}));
+        assert_eq!(r["reopened"], true);
+        let pe = call(&mut c, None, "project", json!({"id": em}));
+        let models: Vec<&str> = pe["boards"].as_array().unwrap().iter().map(|b| b["model"].as_str().unwrap()).collect();
+        assert_eq!(models, ["EM", "FM", "FM"]);
+        assert_eq!(pe["project"]["state"], "planned");
+        call(&mut c, Some(sina), "board_model", json!({"id": pe["boards"][1]["id"], "model": "BB"}));
+        assert_eq!(call(&mut c, None, "project", json!({"id": em}))["boards"][1]["model"], "BB");
         let listed = call(&mut c, None, "projects", json!({}));
         let row = listed.as_array().unwrap().iter().find(|p| p["id"] == fm).unwrap();
         assert_eq!(row["model"], "FM");

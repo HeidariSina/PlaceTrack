@@ -33,7 +33,14 @@ function isPolar(ref) {
   return /\b(tant|tantal|polym|polar|elko|electrolytic|alu(minium)?[- ]?el|led|diode|schottky|zener|tvs|sod-?\d|do-?2\d\d|sm[abc]\b|powerdi|esd)/i
     .test(`${l.footprint} ${l.description} ${l.value} ${l.part_number}`);
 }
-const modelChip = p => (p.model ? `<span class="model m-${p.model}">${esc(p.model)}</span>` : '');
+/** the purposes of a board's S/N, e.g. EM ×1 · FM ×2 (falls back to the board's model) */
+function modelChip(p) {
+  const ms = (p.models != null ? String(p.models).split('|') : []).map(m => m || p.model || '').filter(Boolean);
+  if (!ms.length) return p.model ? `<span class="model m-${p.model}">${esc(p.model)}</span>` : '';
+  const n = new Map(); ms.forEach(m => n.set(m, (n.get(m) || 0) + 1));
+  return [...n.entries()].map(([m, k]) => `<span class="model m-${m}" title="${k} S/N for ${m}">${esc(m)}${n.size > 1 || k > 1 ? ' ×' + k : ''}</span>`).join('');
+}
+const snModel = (b, p) => (b && b.model) || (p && p.model) || '';
 const fileName = p => (p || '').split(/[\\/]/).pop();
 
 const S = {
@@ -123,6 +130,7 @@ function boardMenu(ev, id) {
   ctxMenu(ev, [
     { label: '▶ Open', run: () => openProject(id) },
     p.state === 'planned' ? { label: 'Start assembly', run: () => cardAction(id, 'start') } : null,
+    { label: '＋ Add assemblies (S/N)…', run: () => addAssemblies(id) },
     p.state === 'done' ? { label: '📄 Generate report', run: async () => { const P = await call('project', { id }); kipReport(id, P.boards[0].id); } } : null,
     '-',
     { label: '🗑 Delete board…', danger: true, run: () => deleteBoard(p) },
@@ -725,7 +733,7 @@ function kipAsk({ boards, board, title, intro, items, go, later = 'Later', cance
     S.kipOpen = true;
     modal(`<h2>${esc(title)}</h2>
       <div class="dim">${esc(intro)}</div>
-      ${boards && boards.length > 1 ? `<div class="field" style="margin-top:10px"><label>Assembly</label><select id="ksBoard">${boards.map(b => `<option value="${b.id}" ${b.id === bid ? 'selected' : ''}>${esc(b.serial)}</option>`).join('')}</select></div>` : ''}
+      ${boards && boards.length > 1 ? `<div class="field" style="margin-top:10px"><label>Assembly</label><select id="ksBoard">${boards.map(b => `<option value="${b.id}" ${b.id === bid ? 'selected' : ''}>${esc(b.serial)}${b.model ? ' · ' + esc(b.model) : ''}</option>`).join('')}</select></div>` : ''}
       <div id="ksItems" class="ks-items"></div>
       <div class="modal-actions">${cancel ? '<button data-close>Cancel</button>' : ''}<div class="spacer"></div><button id="ksSkip">${esc(later)}</button><button class="primary" id="ksGo">${esc(go)}</button></div>`,
     async (box, close) => {
@@ -1112,10 +1120,13 @@ function renderProject() {
       <div class="ptitle"><b>${esc(pTitle(p))}</b>${p.name && p.name !== pTitle(p) ? `<span class="dim">${esc(p.name)}</span>` : ''}${p.revision ? `<span class="ver">${esc(p.revision)}</span>` : ''}<span class="state ${p.state}">${STATE_NAME[p.state]}</span></div>
       <div class="tabs">${[['assemble', 'Assemble'], ['plan', 'Plan'], ['kip', 'KIP-2'], ['history', 'History'], ['report', 'Who did what']].map(([k, n]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${n}</button>`).join('')}</div>
       <div class="spacer"></div>
-      <select id="boardSel" title="Which assembly (physical board) you are working on">${boards.map(b => `<option value="${b.id}" ${b.id === S.boardId ? 'selected' : ''}>${esc(b.serial)}</option>`).join('')}</select>
       <div class="prog" title="Placed on this board"><div class="bar"><div style="width:${st.pct}%"></div></div><span id="progTxt">${st.placed}/${st.total}</span></div>
       ${next}
     </div>
+    <div class="sn-bar"><span class="sn-lbl">Assemblies</span>
+      <div class="sn-tabs" title="Which physical board (S/N) you are working on">${boards.map(b => { const m = snModel(b, p); return `<button data-sn="${b.id}" class="${b.id === S.boardId ? 'on' : ''}">${esc(b.serial)}${m ? `<span class="model m-${m}">${esc(m)}</span>` : ''}</button>`; }).join('')}</div>
+      <button class="ghost sn-add" id="snAdd" title="More boards of this design later, e.g. FM after the EM tests">＋ Add S/N</button>
+      <span class="faint sn-help">click an S/N to switch · placements and KIP-2 are kept per S/N</span></div>
     <div class="proj-body" id="tabBody"></div></div>`;
   $('#back').onclick = () => showHome(false, p.folder_id || 0);
   const pf = folderOf(p.folder_id);
@@ -1123,7 +1134,8 @@ function renderProject() {
   $$('[data-tab]').forEach(b => (b.onclick = () => { S.tab = b.dataset.tab; renderProject(); }));
   $$('[data-state]').forEach(b => (b.onclick = () => cardAction(p.id, { assembly: p.state === 'done' ? 'reopen' : 'start', done: 'finish', planned: 'back' }[b.dataset.state])));
   updateKipBtn();
-  $('#boardSel').onchange = async ev => { S.boardId = +ev.target.value; S.undo = []; await loadPlacements(); renderProject(); };
+  $$('[data-sn]').forEach(b => (b.onclick = async () => { const v = +b.dataset.sn; if (v === S.boardId) return; S.boardId = v; S.undo = []; await loadPlacements(); renderProject(); }));
+  if ($('#snAdd')) $('#snAdd').onclick = () => addAssemblies(p.id);
   renderTab();
 }
 
@@ -1576,7 +1588,7 @@ function renderPlan(body) {
         <div class="field"><label>Project</label><select id="pFolder" ${ro ? 'disabled' : ''}><option value="0">— not in a project —</option>${S.folders.map(f => `<option value="${f.id}" ${f.id === p.folder_id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
         <div class="field"><label>Board name</label><input id="pBoard" value="${esc(p.board_name)}" ${ro ? 'disabled' : ''}></div>
         <div class="field"><label>Label <span class="faint">· optional, e.g. order or batch number</span></label><input id="pName" value="${esc(p.name !== p.board_name ? p.name : '')}" ${ro ? 'disabled' : ''}></div>
-        <div class="field"><label>Model</label>${modelSeg('pModel', p.model, ro ? 'disabled' : '')}</div>
+        <div class="field"><label>Model <span class="faint">· default for new S/N; each S/N has its own below</span></label>${modelSeg('pModel', p.model, ro ? 'disabled' : '')}</div>
         <div class="field-row"><div class="field"><label>Board version</label><input id="pRev" value="${esc(p.revision)}" placeholder="e.g. Rev B" ${ro ? 'disabled' : ''}></div>
           <div class="field"><label>Target date</label><input type="date" id="pDate" value="${esc(p.target_date)}" ${ro ? 'disabled' : ''}></div></div>
         <div class="field"><label>Notes</label><textarea id="pNotes" rows="4" placeholder="Order numbers, special instructions…" ${ro ? 'disabled' : ''}>${esc(p.notes)}</textarea></div>
@@ -1585,8 +1597,10 @@ function renderPlan(body) {
         ${ro ? '' : `<button id="pBom" title="Load a new version of the order BOM; placed parts stay placed">Replace BOM…</button>`}
       </div>
       <div class="box"><h3>Assemblies</h3><div class="hint">One entry per physical board (serial number), so each one's progress and KIP-2 are tracked separately. ＋ adds the next S/N.</div>
-        <div class="blist">${boards.map(b => `<div class="brow" data-b="${b.id}"><input value="${esc(b.serial)}" ${ro ? 'disabled' : ''}>${ro ? '' : `<button class="ghost danger" data-del title="Remove board">✕</button>`}</div>`).join('')}</div>
-        ${ro ? '' : `<div class="brow"><input id="newBoard" placeholder="Name or serial (optional)"><button id="addBoard">Add assembly</button></div>`}
+        <div class="blist">${boards.map(b => `<div class="brow" data-b="${b.id}"><input value="${esc(b.serial)}" ${ro ? 'disabled' : ''}>
+          <select data-bm title="What this S/N is for" ${ro ? 'disabled' : ''}><option value="">—</option>${MODELS.map(([k, l]) => `<option value="${k}" ${snModel(b, p) === k ? 'selected' : ''}>${k}</option>`).join('')}</select>
+          ${ro ? '' : `<button class="ghost danger" data-del title="Remove board">✕</button>`}</div>`).join('')}</div>
+        <button id="addBoard">＋ Add assemblies (S/N)…</button>
       </div>
       <div class="box"><h3>Who does what</h3>${p.mode === 'pnp' ? `<div class="hint">🤖 Manual + PnP: the machine's rows are not assigned to people. Change it on the board's page.</div>` : ''}<div class="load">${loadHtml}</div></div>
     </div>
@@ -1628,7 +1642,8 @@ function renderPlan(body) {
       await call('board_delete', { id }); await reloadProject();
     };
   });
-  $('#addBoard').onclick = async () => { const id = await call('board_add', { project_id: pid, serial: $('#newBoard').value }); S.boardId = id; await reloadProject(); };
+  $('#addBoard').onclick = () => addAssemblies(pid);
+  $$('.brow[data-b] [data-bm]').forEach(sel => (sel.onchange = async () => { await call('board_model', { id: +sel.closest('.brow').dataset.b, model: sel.value }); toast('Saved', 'ok'); await reloadProject(); }));
 
   const assign = async (ids, userId) => {
     const mach = ids.filter(id => (S.P.lineById.get(id) || {}).pnp);
@@ -1660,6 +1675,44 @@ function renderPlan(body) {
   $('#pickAll').onclick = ev => { lines.filter(l => !l.pnp).forEach(l => (ev.target.checked ? S.picked.add(l.id) : S.picked.delete(l.id))); $$('[data-pick]').forEach(c => (c.checked = ev.target.checked)); updPick(); };
   pickBtn.onclick = () => assign([...S.picked], $('#rUser').value);
   updPick();
+}
+
+/** more S/N of a board, later and for another purpose: e.g. S/N 1 EM first, then S/N 2-3 FM after the tests */
+async function addAssemblies(pid) {
+  const P = S.P && S.P.project.id === pid ? S.P : await call('project', { id: pid });
+  const p = P.project, used = new Set(P.boards.map(b => b.serial));
+  const nums = [...used].map(x => +(x.match(/^S\/N (\d+)$/) || [])[1]).filter(n => n > 0);
+  const next = nums.length ? Math.max(...nums) + 1 : P.boards.length + 1;
+  const lastModel = (P.boards[P.boards.length - 1] || {}).model || p.model || '';
+  modal(`<h2>Add assemblies</h2>
+    <div class="dim">${esc(pTitle(p))}${p.revision ? ' ' + esc(p.revision) : ''} · now: ${P.boards.map(b => `${esc(b.serial)}${snModel(b, p) ? ' <span class="model m-' + snModel(b, p) + '">' + snModel(b, p) + '</span>' : ''}`).join(', ')}</div>
+    <div class="field"><label>Serial numbers (S/N)</label><input id="aaSn" value="${next}" placeholder="e.g. 2  ·  2-3  ·  4, 7"><div class="sn-hint faint" id="aaHint"></div></div>
+    <div class="field"><label>What they are for</label>${modelSeg('aaModel', lastModel === 'EM' ? 'FM' : lastModel)}</div>
+    ${p.state === 'done' ? '<div class="hint">This board is assembled. Adding S/N puts it back to <b>planned</b>; the finished S/N keep their records and reports.</div>' : ''}
+    <div class="modal-actions"><button data-close>Cancel</button><button class="primary" id="aaGo">Add</button></div>`,
+  (box, close) => {
+    const inp = $('#aaSn', box);
+    const paint = () => {
+      const sns = parseSerials(inp.value), dup = sns.filter(x => used.has(x));
+      $('#aaHint', box).innerHTML = !inp.value.trim() ? '' : !sns.length ? '<span class="bad">Not a serial number</span>'
+        : `${sns.length} board${sns.length > 1 ? 's' : ''}: ${esc(sns.slice(0, 8).join(', '))}${sns.length > 8 ? ' …' : ''}${dup.length ? ` · <span class="bad">already there: ${esc(dup.join(', '))}</span>` : ''}`;
+    };
+    inp.oninput = paint; paint(); inp.select();
+    $$('#aaModel [data-m]', box).forEach(b => (b.onclick = () => { $$('#aaModel [data-m]', box).forEach(x => x.classList.toggle('on', x === b)); $('#aaModel', box).classList.remove('need'); }));
+    const go = async () => {
+      const sns = parseSerials(inp.value).filter(x => !used.has(x));
+      if (!sns.length) { toast('Enter new serial numbers, e.g. 2-3', 'err'); inp.focus(); return; }
+      const m = $('#aaModel .on', box);
+      if (!m) { toast('Choose what they are for: BB, EM or FM', 'err'); $('#aaModel', box).classList.add('need'); return; }
+      const r = await call('boards_add', { project_id: pid, serials: sns, model: m.dataset.m });
+      close();
+      toast(`Added ${sns.join(', ')} (${m.dataset.m})${r.reopened ? ' · the board is planned again' : ''}`, 'ok');
+      if (S.view === 'project' && S.P && S.P.project.id === pid) { S.boardId = r.ids[0]; await reloadProject(); }
+      else { S.projects = await call('projects'); if (S.view === 'home') showHome(true); else if (S.view === 'folders') showFolders(true); }
+    };
+    $('#aaGo', box).onclick = go;
+    inp.onkeydown = ev => { if (ev.key === 'Enter') go(); };
+  });
 }
 
 // ------------------------------------------------------------------ history tab
@@ -1925,7 +1978,8 @@ async function renderKip(body) {
   const val = k => (K.get(k) || {}).answer || '';
   const need = KIP_ITEMS.filter(it => !kipNA(ctx, it));
   const done = need.filter(it => val(it.id)).length, nos = need.filter(it => val(it.id) === 'no');
-  const cls = val('_class') || MODEL_CLASS[p.model] || '2';
+  const bm = snModel(ctx.board, p);
+  const cls = val('_class') || MODEL_CLASS[bm] || '2';
   const item = it => {
     const k = K.get(it.id) || {}, a = k.answer || '', na = kipNA(ctx, it);
     const by = k.ts && a ? `${esc((user(k.user_id) || { name: '' }).name)} · ${fmtTime(k.ts)}` : '';
@@ -1946,7 +2000,7 @@ async function renderKip(body) {
         <div class="kprog"><b>${done}/${need.length}</b> answered${nos.length ? ` · <span class="bad">${nos.length} No</span>` : ''}<div class="bar"><div style="width:${need.length ? Math.round(100 * done / need.length) : 0}%"></div></div></div>
         <button class="primary big" id="kPdf">📄 Generate report (PDF)</button></div>
       <div class="field-row"><div class="field" style="flex:2"><label>Ref.</label><input id="kRef" value="${esc(ctx.ref)}"></div>
-        <div class="field"><label>Reflow profile logging${p.model ? ` <span class="faint">· board model ${esc(p.model)}</span>` : ''}</label><div class="seg" id="kCls">${Object.entries(KIP2.reflowClass).map(([k, c]) => `<button data-c="${k}" class="${cls === k ? 'on' : ''}">${esc(c.label)}</button>`).join('')}</div></div></div>
+        <div class="field"><label>Reflow profile logging${bm ? ` <span class="faint">· ${esc(ctx.board.serial)} is ${esc(bm)}</span>` : ''}</label><div class="seg" id="kCls">${Object.entries(KIP2.reflowClass).map(([k, c]) => `<button data-c="${k}" class="${cls === k ? 'on' : ''}">${esc(c.label)}</button>`).join('')}</div></div></div>
     </div>
     ${KIP2.sections.map(sec => `<div class="box ksec"><h3>${esc(sec.title)}${sec.side ? ` <span class="kside">${ctx.sides[sec.side] === null ? 'one-sided board: only final cleaning' : kipSideName(ctx, sec.side)}</span>` : ''}</h3>
       ${sec.items.map(item).join('')}</div>`).join('')}
@@ -1991,7 +2045,7 @@ async function renderKip(body) {
 function kipReportHtml(ctx) {
   const { K, p, P, board } = ctx;
   const val = k => (K.get(k) || {}).answer || '';
-  const cls = val('_class') || MODEL_CLASS[p.model] || '2';
+  const cls = val('_class') || MODEL_CLASS[snModel(board, p)] || '2';
   const sdate = k => esc(fmtDate(val(k + '_date') || ctx.assembled));
   const F = folderOf(p.folder_id);
   const nos = KIP_ITEMS.filter(it => !kipNA(ctx, it) && val(it.id) === 'no');
@@ -2018,7 +2072,7 @@ function kipReportHtml(ctx) {
     </table>
     <table class="rp-info"><tr>
       <td><span>Project</span>${esc(F ? F.name : '—')}</td><td><span>Board</span>${esc(p.board_name || p.name)}</td>
-      <td><span>Version</span>${esc(p.revision || '—')}</td><td><span>Model</span>${esc(p.model || '—')}</td><td><span>Assembly</span>${esc(board.serial)}</td>
+      <td><span>Version</span>${esc(p.revision || '—')}</td><td><span>Model</span>${esc(snModel(board, p) || '—')}</td><td><span>Assembly</span>${esc(board.serial)}</td>
       <td><span>Assembled</span>${ctx.assembled ? esc(fmtDate(ctx.assembled)) : '—'}</td><td><span>Report</span>${esc(fmtDate(new Date().toISOString()))}</td></tr>
       <tr><td colspan="7"><span>Placement</span>${people.map(([s, g]) => `${SIDE[s]} ${g.n}/${g.total}: ${g.people.map(([u, n]) => `${esc((user(u) || { name: '?' }).name)} ${n}`).join(', ') || '—'}`).join(' &nbsp;·&nbsp; ')}
         &nbsp;·&nbsp; BOM rows ${P.lines.length} · ${esc(fileName(p.bom_file) || '')}</td></tr></table>
