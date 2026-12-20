@@ -694,6 +694,7 @@ async function kipStartCheck(pid) {
     intro: 'KIP-2 · before solder paste and placement. Answer now or later in the KIP-2 tab; a “No” needs a reason, it goes into the report.',
     items: sec.items.map(it => it.id), go: 'Save and continue ▶', later: 'Start without answering', cancel: true });
   if (!r) return null;
+  S.kipSeen.add(r.board + ':pre');
   await kipStage(r.board, 'paste1', null);
   return r.board;
 }
@@ -792,6 +793,22 @@ async function kipStage(bid, key, side, A) {
   return kipAsk({ board: bid, ...def });
 }
 
+/** the incoming inspection (1–4, IC temperatures) of one S/N, then its solder paste; skipped once started or already shown */
+async function kipIncoming(bid) {
+  const tag = bid + ':pre';
+  if (S.kipSeen.has(tag)) return null;
+  const A = new Map((await call('kip', { board_id: bid })).map(r => [r.item, r]));
+  const sec = KIP2.sections[0];
+  if (sec.items.some(it => (A.get(it.id) || {}).answer)) return null;
+  S.kipSeen.add(tag);
+  const b = (S.P.boards.find(x => x.id === bid) || {}), m = snModel(b, S.P.project);
+  const r = await kipAsk({ board: bid, title: `${sec.title} · ${b.serial || ''}${m ? ' (' + m + ')' : ''}`,
+    intro: `KIP-2 for ${b.serial || 'this assembly'}: every S/N has its own checklist. Answer now or later in the KIP-2 tab; a “No” needs a reason, it goes into the report.`,
+    items: sec.items.map(it => it.id), go: 'Save and continue ▶', later: 'Later' });
+  if (r && r.go) await kipStage(bid, 'paste1', null);
+  return r;
+}
+
 /** before the first part of a side: solder paste (and cleaning before the second side);
  *  with PnP: before the first part by hand, the check of the machine's parts */
 async function kipBeforePlace(ids) {
@@ -799,6 +816,7 @@ async function kipBeforePlace(ids) {
   const bid = S.boardId;
   if (!boardStats(side).placed) {
     if (!boardStats(1 - side).placed) {
+      await kipIncoming(bid); // the first part of this S/N: its incoming inspection first
       await call('kip_set', { board_id: bid, item: '_first', answer: String(side), note: '' });
       await kipStage(bid, 'paste1', side);
     } else await kipStage(bid, 'paste2', side);
@@ -1134,7 +1152,11 @@ function renderProject() {
   $$('[data-tab]').forEach(b => (b.onclick = () => { S.tab = b.dataset.tab; renderProject(); }));
   $$('[data-state]').forEach(b => (b.onclick = () => cardAction(p.id, { assembly: p.state === 'done' ? 'reopen' : 'start', done: 'finish', planned: 'back' }[b.dataset.state])));
   updateKipBtn();
-  $$('[data-sn]').forEach(b => (b.onclick = async () => { const v = +b.dataset.sn; if (v === S.boardId) return; S.boardId = v; S.undo = []; await loadPlacements(); renderProject(); }));
+  $$('[data-sn]').forEach(b => (b.onclick = async () => {
+    const v = +b.dataset.sn; if (v === S.boardId) return;
+    S.boardId = v; S.undo = []; await loadPlacements(); renderProject();
+    if (S.P.project.state === 'assembly' && !S.pl.size) await kipIncoming(v); // a new S/N starts with its own incoming inspection
+  }));
   if ($('#snAdd')) $('#snAdd').onclick = () => addAssemblies(p.id);
   renderTab();
 }
