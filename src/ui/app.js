@@ -91,7 +91,7 @@ function ranges(nums) {
 /** the LICENSE file, as built into the exe */
 async function showLicense() {
   const text = await call('license');
-  modal(`<h2>License</h2><pre class="license">${esc(text || '')}</pre>
+  modal(`<h2>📄 PlaceTrack license</h2><pre class="license">${esc(text || '')}</pre>
     <div class="modal-actions"><button data-close>Close</button></div>`, null, true);
 }
 function modal(html, onMount, wide) {
@@ -1936,8 +1936,12 @@ function renderSettings() {
       <div class="kv"><span>Version</span><span>PlaceTrack ${esc(st.version)}</span>
         <span>Program</span><span class="mono">${esc(st.exe)}</span>
         <span>This PC's settings</span><span class="mono">${esc(st.settings_file)}</span>
-        <span>Copyright</span><span>© 2026 Sina Heidari and Engineering Minds Munich GmbH · proprietary and confidential</span></div>
-      <div><button id="sLic">License…</button></div>
+        <span>Copyright</span><span>© 2026 Sina Heidari and Engineering Minds Munich GmbH</span></div>
+      <button id="sLic" class="lic-card" title="Read the full license">
+        <span class="lic-ico">📄</span>
+        <span class="lic-txt"><b>License</b><small>Proprietary and confidential · owned jointly · no sale without both</small></span>
+        <span class="lic-go">View ›</span>
+      </button>
     </section>
   </div></div>`;
 

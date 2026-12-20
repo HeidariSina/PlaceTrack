@@ -681,3 +681,11 @@ td select { padding-right: 26px; background-position: right 8px center; }
 
 /* license text in Settings → About */
 .license { white-space: pre-wrap; font: 12px/1.5 Consolas, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; max-height: 60vh; overflow: auto; margin: 0; }
+
+.lic-card { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 10px 14px; border-radius: 10px; background: var(--bg3); border: 1px solid var(--line); cursor: pointer; }
+.lic-card:hover { border-color: #4f9cf9; background: color-mix(in srgb, #4f9cf9 10%, var(--bg3)); }
+.lic-ico { font-size: 20px; line-height: 1; }
+.lic-txt { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.lic-txt b { font-size: 13.5px; }
+.lic-txt small { color: var(--dim); font-size: 12px; }
+.lic-go { color: #4f9cf9; font-weight: 600; font-size: 13px; white-space: nowrap; }

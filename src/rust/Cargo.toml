@@ -1,6 +1,6 @@
 [package]
 name = "placetrack"
-version = "1.0.1"
+version = "1.1.0"
 description = "PlaceTrack: find, plan and track hand assembly of PCB parts"
 edition = "2021"
 

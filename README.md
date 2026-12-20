@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 1.0.1** · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 1.1.0** · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -192,6 +192,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.1.0 | 2026-12-20 | License: `LICENSE` (Sina Heidari and EMM own PlaceTrack jointly), shown in **Settings → About → License** |
 | 1.0.1 | 2026-12-20 | Who did what, the KIP-2 report and the CSV show parts placed with *Machine done* as placed by the 🤖 PnP machine (and who ran it) |
 | 1.0.0 | 2026-12-20 | First release. Daily backups (DB\\backups, newest 30, Restore… in Settings); photos in the KIP-2 report: before the PDF, add pictures per S/N with caption and KIP item, printed on a Photos page and referenced in the item's remarks |
 | 0.6.5 | 2026-12-20 | After turning the board for the second side, the row list jumps back to the top and selects the first open row of that side |
