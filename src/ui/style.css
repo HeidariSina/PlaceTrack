@@ -482,3 +482,89 @@ body.dragging-ui, body.dragging-ui * { cursor: grabbing !important; user-select:
 .f-add { font-size: 12.5px; padding: 4px 10px; opacity: .75; }
 .fcard:hover .f-add { opacity: 1; }
 input.need { border-color: var(--bad) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--bad) 30%, transparent); }
+
+/* ------------------------------------------------ KIP-2 checklist */
+.kip { padding: 16px 20px 30px; display: flex; flex-direction: column; gap: 14px; max-width: 1250px; margin: 0 auto; overflow: auto; height: 100%; box-sizing: border-box; }
+.kip h2 { margin: 0 0 4px; font-size: 20px; }
+.kip-head { display: flex; flex-direction: column; gap: 10px; }
+.kh-top { display: flex; align-items: center; gap: 16px; }
+.kprog { min-width: 170px; font-size: 13px; color: var(--dim); display: flex; flex-direction: column; gap: 5px; }
+.kprog b { color: var(--text); font-size: 16px; }
+.kprog .bad { color: var(--bad); }
+.ksec h3 { display: flex; align-items: center; gap: 10px; }
+.kside { font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--bg3); color: var(--dim); border: 1px solid var(--line); }
+.kitem { display: grid; grid-template-columns: 40px 1fr auto; gap: 4px 14px; padding: 12px 10px; border-top: 1px solid #262b34; border-left: 3px solid transparent; }
+.kitem.yes { border-left-color: var(--ok); }
+.kitem.no { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, transparent); }
+.kitem.na { opacity: .45; }
+.kno { font-weight: 800; font-size: 16px; color: var(--dim); text-align: center; padding-top: 2px; }
+.ktxt { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.ktxt b { font-size: 14.5px; }
+.kcls { color: var(--text); }
+.kauto { margin-top: 3px; color: var(--accent); font-size: 12.5px; }
+.kans { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
+.seg.yn button { padding: 7px 16px; font-weight: 600; min-width: 74px; }
+.seg.yn button[data-a="yes"].on { background: color-mix(in srgb, var(--ok) 22%, var(--bg2)); border-color: var(--ok); color: #c9f5dc; }
+.seg.yn button[data-a="no"].on { background: color-mix(in srgb, var(--bad) 22%, var(--bg2)); border-color: var(--bad); color: #ffd0d0; }
+.kby { font-size: 11.5px; min-height: 14px; }
+.knote { grid-column: 2 / 4; width: 100%; box-sizing: border-box; border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); }
+.ktable { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ktable th { text-align: left; color: var(--faint); font-weight: 600; padding: 4px 6px; }
+.ktable td { padding: 5px 6px; border-top: 1px solid #262b34; vertical-align: middle; }
+.ktable input { width: 100%; box-sizing: border-box; }
+.kip textarea { width: 100%; box-sizing: border-box; }
+
+/* ------------------------------------------------ the printed report (only visible when printing) */
+#printRoot { display: none; }
+@media print {
+  @page { size: A4; margin: 12mm; }
+  :root { color-scheme: light !important; }
+  html, body { background: #fff !important; color: #000 !important; height: auto !important; overflow: visible !important; }
+  body > *:not(#printRoot) { display: none !important; }
+  #printRoot { display: block !important; }
+}
+.rp { font: 9.5pt/1.35 Calibri, "Segoe UI", Arial, sans-serif; color: #000; background: #fff; }
+.rp h3 { font-size: 11pt; margin: 14px 0 5px; break-after: avoid; }
+.rp h3 small { font-weight: 400; color: #444; }
+.rp table { width: 100%; border-collapse: collapse; }
+.rp th, .rp td { border: 0.6pt solid #000; padding: 3px 5px; vertical-align: top; text-align: left; font-size: inherit; color: #000; }
+.rp th { position: static; z-index: auto; background: #fff; font-weight: 700; }
+.rp-head th { width: 16%; background: #f0f0f0; }
+.rp-info { margin-top: 8px; }
+.rp-info td span { display: block; font-size: 7.5pt; color: #555; text-transform: uppercase; letter-spacing: .3pt; }
+.rp-tab thead th { background: #d9e2f3; font-weight: 700; }
+.rp-tab tr { break-inside: avoid; }
+.rp-tab .c-no { width: 5%; text-align: center; }
+.rp-tab .c-it { width: 17%; font-weight: 600; }
+.rp-tab .c-cr { width: 27%; }
+.rp-tab .c-res { width: 13%; white-space: nowrap; }
+.rp-tab .c-ev { width: 33%; }
+.rp-tab .c-ai { width: 4%; text-align: center; color: #c00; }
+.rp-tab tr.no td { background: #fde9e9; }
+.rp-tab tr.na td { color: #777; }
+.r-yes { color: #0a7a2f; font-weight: 700; }
+.r-no { color: #c00; font-weight: 700; }
+.r-na { color: #777; }
+.rp .by { color: #555; font-size: 8pt; }
+.rp-box { border: 0.6pt solid #000; padding: 6px; min-height: 40px; }
+.rp-sign td { height: 26px; }
+.rp-note { margin-top: 12px; border: 0.8pt solid #000; padding: 6px 8px; font-weight: 700; }
+.rp-foot { margin-top: 8px; font-size: 7.5pt; color: #666; text-align: right; }
+.ks-items { margin-top: 12px; max-height: 60vh; overflow: auto; }
+.ks-items .kitem:first-child { border-top: none; }
+
+/* ------------------------------------------------ right-click menu */
+.ctxmenu { position: fixed; z-index: 70; min-width: 200px; display: flex; flex-direction: column; padding: 4px; background: var(--bg2); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 28px rgba(0, 0, 0, .5); }
+.ctxmenu button { background: none; border: 0; border-radius: 6px; padding: 7px 10px; text-align: left; color: var(--text); font-size: 13px; }
+.ctxmenu button:hover { background: var(--bg3); }
+.ctxmenu button.danger { color: var(--bad); }
+.ctxmenu button.danger:hover { background: color-mix(in srgb, var(--bad) 16%, transparent); }
+.ctxmenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+
+/* ------------------------------------------------ board model chip and picker */
+.model { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 700; letter-spacing: .3px; vertical-align: 2px; border: 1px solid currentColor; }
+.model.m-BB { color: #9aa1ad; }
+.model.m-EM { color: #ffb454; }
+.model.m-FM { color: #ff6b8b; }
+.model-seg button { min-width: 110px; }
+.seg.need { outline: 2px solid var(--bad); outline-offset: 2px; border-radius: 8px; }

@@ -11,12 +11,17 @@ const main = $('#main');
 const COLORS = ['#4f9cf9', '#f97362', '#2ecc71', '#f5c542', '#b07cf6', '#34d1c4', '#ff8fd0', '#ff9f1c', '#9ad04f', '#8fa8ff'];
 const STATE_NAME = { planned: 'Planned', assembly: 'In assembly', done: 'Assembled' };
 const SIDE = ['TOP', 'BOTTOM'];
+/** what the board is built for; sets the reflow class of the KIP-2 form */
+const MODELS = [['BB', 'BB / Prototype'], ['EM', 'EM'], ['FM', 'FM']];
+const MODEL_CLASS = { BB: '2', EM: '3', FM: '4' };
+const modelSeg = (id, cur, dis = '') => `<div class="seg model-seg" id="${id}">${MODELS.map(([k, l]) => `<button type="button" data-m="${k}" class="${cur === k ? 'on' : ''}" ${dis}>${l}</button>`).join('')}</div>`;
+const modelChip = p => (p.model ? `<span class="model m-${p.model}">${esc(p.model)}</span>` : '');
 const fileName = p => (p || '').split(/[\\/]/).pop();
 
 const S = {
   settings: null, users: [], me: null, config: {},
   view: 'home', back: 'home', projects: [], homeQ: '', showArchive: false,
-  P: null, boardId: null, pl: new Map(),
+  P: null, boardId: null, pl: new Map(), kipSeen: new Set(),
   line: null, ref: null, tab: 'assemble', side: 0,
   q: '', mine: false, hideDone: false,
   bv: null, bvProject: null, undo: [], dataVersion: null, picked: new Set(), lastPick: null, askedRows: new Set(),
@@ -60,7 +65,7 @@ function ranges(nums) {
 // ------------------------------------------------------------------ modal
 function modal(html, onMount, wide) {
   const m = $('#modal'), box = $('#modalBox');
-  box.innerHTML = html; box.classList.toggle('wide', !!wide); m.classList.remove('hidden');
+  box.innerHTML = html; box.classList.toggle('wide', !!wide); m.classList.remove('hidden'); m.onEsc = null;
   const close = () => m.classList.add('hidden');
   m.onmousedown = ev => { if (ev.target === m) close(); };
   $$('[data-close]', box).forEach(b => (b.onclick = close));
@@ -68,6 +73,44 @@ function modal(html, onMount, wide) {
   const f = $('input:not([readonly]), select, textarea', box); f && f.focus();
   return close;
 }
+/** right-click menu: items = [{ label, run, danger }] or '-' for a line */
+function ctxMenu(ev, items) {
+  ev.preventDefault(); ev.stopPropagation();
+  closeCtx();
+  const m = document.createElement('div'); m.className = 'ctxmenu'; m.id = 'ctxmenu';
+  m.innerHTML = items.filter(Boolean).map((it, k) => it === '-' ? '<hr>' : `<button data-k="${k}" class="${it.danger ? 'danger' : ''}">${it.label}</button>`).join('');
+  document.body.appendChild(m);
+  const list = items.filter(Boolean);
+  $$('[data-k]', m).forEach(b => (b.onclick = () => { closeCtx(); list[+b.dataset.k].run(); }));
+  m.style.left = Math.min(ev.clientX, window.innerWidth - m.offsetWidth - 6) + 'px';
+  m.style.top = Math.min(ev.clientY, window.innerHeight - m.offsetHeight - 6) + 'px';
+  setTimeout(() => {
+    document.addEventListener('mousedown', ctxOutside, true);
+    document.addEventListener('keydown', ctxKey, true);
+    window.addEventListener('blur', closeCtx);
+  });
+}
+function ctxOutside(ev) { if (!ev.target.closest('#ctxmenu')) closeCtx(); }
+function ctxKey(ev) { if (ev.key === 'Escape') { ev.stopPropagation(); closeCtx(); } }
+function closeCtx() {
+  const m = $('#ctxmenu'); if (m) m.remove();
+  document.removeEventListener('mousedown', ctxOutside, true);
+  document.removeEventListener('keydown', ctxKey, true);
+  window.removeEventListener('blur', closeCtx);
+}
+const projById = id => S.projects.find(p => p.id === id);
+/** right-click on a board card */
+function boardMenu(ev, id) {
+  const p = projById(id); if (!p) return;
+  ctxMenu(ev, [
+    { label: '▶ Open', run: () => openProject(id) },
+    p.state === 'planned' ? { label: 'Start assembly', run: () => cardAction(id, 'start') } : null,
+    p.state === 'done' ? { label: '📄 Generate report', run: async () => { const P = await call('project', { id }); kipReport(id, P.boards[0].id); } } : null,
+    '-',
+    { label: '🗑 Delete board…', danger: true, run: () => deleteBoard(p) },
+  ]);
+}
+
 function confirmBox(title, text, okLabel = 'OK', danger = false) {
   return new Promise(res => {
     modal(`<h2>${esc(title)}</h2><div class="dim">${text}</div>
@@ -193,11 +236,19 @@ async function showFolders(quiet) {
     const id = +c.dataset.fid;
     c.onclick = ev => { if (S.dragged || ev.target.closest('[data-add]')) return; if (ev.target.closest('[data-edit]')) return editFolder(folderOf(id)); showHome(false, id); };
     c.onpointerdown = ev => { if (!ev.target.closest('[data-edit], [data-add]')) sortDrag(ev, c, '#fgrid', '.fcard[data-fid]', 'fid', 'grid', ids => call('folder_order', { ids })); };
+    c.oncontextmenu = ev => ctxMenu(ev, [
+      { label: '▶ Open', run: () => showHome(false, id) },
+      { label: '＋ Add a board', run: () => openImport(id) },
+      { label: '✎ Rename, colour, notes…', run: () => editFolder(folderOf(id)) },
+      '-',
+      { label: '🗑 Delete project…', danger: true, run: () => deleteFolder(folderOf(id)) },
+    ]);
   });
   $$('.lchip').forEach(c => {
     const pid = +c.dataset.pid;
     c.onclick = () => { if (!S.dragged) openProject(pid); };
     c.onpointerdown = ev => moveDrag(ev, c, pid, () => $$('.fcard[data-fid]').map(el => ({ el, folder: +el.dataset.fid })));
+    c.oncontextmenu = ev => boardMenu(ev, pid);
   });
   $$('[data-add]').forEach(b => (b.onclick = ev => { ev.stopPropagation(); openImport(+b.dataset.add); }));
   $$('canvas.thumb').forEach(cv => drawThumb(cv, +cv.dataset.id));
@@ -253,7 +304,6 @@ function fcard(f) {
 function editFolder(f) {
   const isNew = !f;
   f = f || { name: '', color: COLORS[S.folders.length % COLORS.length], notes: '' };
-  const nBoards = isNew ? 0 : S.projects.filter(p => inFolder(p, f.id)).length;
   let color = f.color;
   modal(`<h2>${isNew ? 'New project' : 'Edit project'}</h2>
     <div class="field"><label>Project name</label><input id="eName" value="${esc(f.name)}" placeholder="e.g. ADA, HRT, DORT"></div>
@@ -273,12 +323,13 @@ function editFolder(f) {
     };
     $('#eSave', box).onclick = save;
     nm.onkeydown = ev => { if (ev.key === 'Enter') save(); };
-    if (!isNew) $('#eDel', box).onclick = async () => {
-      close();
-      if (!(await confirmBox('Delete this project?', `“${esc(f.name)}” is removed.${nBoards ? ` Its ${nBoards} board${nBoards > 1 ? 's are' : ' is'} kept and shown under “Not in a project”.` : ''}`, 'Delete', true))) return;
-      await call('folder_delete', { id: f.id }); showFolders();
-    };
+    if (!isNew) $('#eDel', box).onclick = () => { close(); deleteFolder(f); };
   });
+}
+async function deleteFolder(f) {
+  const nBoards = S.projects.filter(p => inFolder(p, f.id)).length;
+  if (!(await confirmBox('Delete this project?', `“${esc(f.name)}” is removed.${nBoards ? ` Its ${nBoards} board${nBoards > 1 ? 's are' : ' is'} kept and shown under “Not in a project”.` : ''}`, 'Delete', true))) return;
+  await call('folder_delete', { id: f.id }); showFolders();
 }
 
 // ------------------------------------------------------------------ drag with the mouse (HTML drag and drop is taken by file drops in the app window)
@@ -416,6 +467,7 @@ async function showHome(quiet, folder) {
     };
     c.onclick = () => { if (S.dragged) return; if (S.homeSel !== id) { S.homeSel = id; $$('.pcard').forEach(x => x.classList.toggle('sel', +x.dataset.id === id)); renderDetail(); } };
     c.ondblclick = () => openProject(id);
+    c.oncontextmenu = ev => boardMenu(ev, id);
   });
   $$('canvas.thumb').forEach(cv => drawThumb(cv, +cv.dataset.id));
   const aside = $('.dash-list');
@@ -433,7 +485,7 @@ function pcard(p) {
   return `<div class="pcard ${p.state} ${p.id === S.homeSel ? 'sel' : ''}" data-id="${p.id}" data-group="${p.state}" title="Drag to reorder or to move to another project">
     <canvas class="thumb" data-id="${p.id}" width="96" height="72"></canvas>
     <div class="pc-body">
-      <div class="pc-title"><b>${esc(pTitle(p))}</b>${p.revision ? `<span class="ver">${esc(p.revision)}</span>` : ''}</div>
+      <div class="pc-title"><b>${esc(pTitle(p))}</b>${p.revision ? `<span class="ver">${esc(p.revision)}</span>` : ''}${modelChip(p)}</div>
       <div class="pc-sub">${p.name && p.name !== pTitle(p) ? esc(p.name) + ' · ' : ''}${p.nparts} parts · ${p.nboards} assembl${p.nboards === 1 ? 'y' : 'ies'}</div>
       <div class="pc-prog"><div class="bar"><div style="width:${pct}%"></div></div><span>${p.state === 'planned' ? (p.target_date ? `<span class="${late ? 'late' : ''}">📅 ${fmtDate(p.target_date)}</span>` : '<span class="faint">not started</span>') : pct + '%'}</span></div>
     </div>
@@ -508,7 +560,7 @@ async function renderDetail(quiet) {
     return `<div class="pp"><span class="dot" style="--c:${u.color}"></span><b>${esc(u.name)}</b>
       <span class="dim">${load.has(uid) ? 'rows ' + ranges(load.get(uid)) : 'no rows assigned'}</span><span class="spacer"></span><span>${placedBy.get(uid) || 0} placed</span></div>`;
   }).join('') || '<div class="faint">Nobody assigned yet. Assign rows in the Plan tab.</div>';
-  const actName = { placed: 'placed', clear: 'removed', problem: 'problem', state: 'state', assign: 'assigned', import: 'imported', board: 'assembly' };
+  const actName = { placed: 'placed', clear: 'removed', problem: 'problem', state: 'state', assign: 'assigned', import: 'imported', board: 'assembly', kip: 'KIP-2', move: 'moved' };
   const recent = hist.slice(0, 6).map(e => {
     const u = user(e.user_id);
     const d = e.action === 'state' ? '→ ' + (STATE_NAME[e.detail] || e.detail) : e.detail;
@@ -518,9 +570,9 @@ async function renderDetail(quiet) {
 
   el.innerHTML = `<div class="detail">
     <div class="d-head">
-      <div><div class="d-title">${esc(pTitle(p))}${p.revision ? `<span class="ver">${esc(p.revision)}</span>` : ''}<span class="state ${p.state}">${STATE_NAME[p.state]}</span></div>
+      <div><div class="d-title">${esc(pTitle(p))}${p.revision ? `<span class="ver">${esc(p.revision)}</span>` : ''}${modelChip(p)}<span class="state ${p.state}">${STATE_NAME[p.state]}</span></div>
         <div class="dim">${p.name && p.name !== pTitle(p) ? esc(p.name) + ' · ' : ''}created ${fmtDate(p.created)}${p.finished && p.state === 'done' ? ' · assembled ' + fmtDate(p.finished) : ''}</div></div>
-      <div class="spacer"></div>${acts}<button class="primary big" id="dOpen">${p.state === 'done' ? 'Open archive' : p.state === 'planned' ? 'Open plan' : 'Assemble'} ▶</button>
+      <div class="spacer"></div>${acts}${p.state === 'done' ? `<button id="dPdf" title="The filled-in KIP-2 form as a PDF, ready to print">📄 Generate report</button>` : ''}<button class="primary big" id="dOpen">${p.state === 'done' ? 'Open archive' : p.state === 'planned' ? 'Open plan' : 'Assemble'} ▶</button>
     </div>
     <div class="tiles">
       <div class="tile"><span>Progress</span><b>${pct}%</b>${bar(totalPlaced, total)}</div>
@@ -544,6 +596,7 @@ async function renderDetail(quiet) {
     </div>
   </div>`;
   $('#dOpen').onclick = () => openProject(id);
+  if ($('#dPdf')) $('#dPdf').onclick = () => kipReport(id, S.detail.board);
   $$('[data-act]', el).forEach(b => (b.onclick = () => cardAction(id, b.dataset.act)));
   const sel = $('#dBoard'); if (sel) sel.onchange = () => { S.detail.board = +sel.value; drawDetailBoard(); };
   drawDetailBoard();
@@ -581,8 +634,154 @@ async function cardAction(id, act) {
     const open = p ? p.nparts * p.nboards - p.nplaced : 0;
     if (open > 0 && !(await confirmBox('Mark as assembled?', `${open} part${open > 1 ? 's are' : ' is'} not marked as placed yet. The project moves to the archive and becomes read-only.`, 'Mark assembled'))) return;
   }
+  if (act === 'start') {
+    const board = await kipStartCheck(id);
+    if (board === null) return; // closed without starting
+    await call('project_state', { id, state: st });
+    S.tab = 'assemble';
+    if (!S.P || S.P.project.id !== id) S.P = null;
+    await openProject(id, 'assemble');
+    if (board && S.boardId !== board) { S.boardId = board; await openProject(id, 'assemble'); }
+    return;
+  }
   await call('project_state', { id, state: st });
   if (S.view === 'project') await openProject(id); else { S.homeSel = id; showHome(true); }
+}
+
+/** before the first part: the incoming inspection, then the first-side solder paste. Resolves to the assembly to work on, or null if cancelled */
+async function kipStartCheck(pid) {
+  const P0 = S.P && S.P.project.id === pid ? S.P : await call('project', { id: pid });
+  const boards = P0.boards;
+  const bid = S.P && S.P.project.id === pid && S.boardId ? S.boardId : boards[0].id;
+  const sec = KIP2.sections[0];
+  const r = await kipAsk({ boards, board: bid, title: sec.title,
+    intro: 'KIP-2 · before solder paste and placement. Answer now or later in the KIP-2 tab; a “No” needs a reason, it goes into the report.',
+    items: sec.items.map(it => it.id), go: 'Save and continue ▶', later: 'Start without answering', cancel: true });
+  if (!r) return null;
+  await kipStage(r.board, 'paste1', null);
+  return r.board;
+}
+
+// ------------------------------------------------------------------ KIP-2 steps during the assembly
+// paste1: before the first part · side1: first side placed → verify, reflow, clean
+// paste2: before the first part of the second side · side2: second side placed → verify, reflow, final cleaning
+const KIP_YES = { 4: 'Cleaned', 5: 'Paste OK', 6: 'All placed', 7: 'Verified', 8: 'Reflow done', 9: 'Cleaned', 10: 'Cleaned', 11: 'Paste OK', 12: 'All placed', 13: 'Verified', 14: 'Reflow done', 15: 'Cleaned' };
+const kipItem = id => KIP_ITEMS.find(it => it.id === id);
+const partSide = id => (S.P.partById.get(id).side === 1 ? 1 : 0);
+const twoSided = () => S.P.sideCount[0] > 0 && S.P.sideCount[1] > 0;
+
+function kipStageDef(key, side) {
+  const nm = side == null ? '' : SIDE[side];
+  if (key === 'paste1') return { title: 'KIP-2 · First side: solder paste', items: ['5'], go: 'Save and place parts ▶',
+    intro: `Print the solder paste${nm ? ` on the ${nm.toLowerCase()} side` : ''} and check it under the microscope before placing parts.` };
+  if (key === 'paste2') return { title: `KIP-2 · Second side (${nm}): clean and paste`, items: ['10', '11'], go: 'Save and place parts ▶',
+    intro: `Before placing the ${nm.toLowerCase()} side: clean and dry the board, then print the solder paste.` };
+  if (key === 'side1') {
+    const two = twoSided();
+    return { title: `${nm} side placed → reflow`, items: two ? ['6', '7', '8', '9'] : ['6', '7', '8', '9', '15'], auto: { 6: 'yes' },
+      go: two ? `Save and turn the board: ${SIDE[1 - side]} ▶` : 'Save ✓',
+      intro: `All ${nm.toLowerCase()} parts are placed. Check them under the microscope, run the board through the reflow oven, then clean it. Answer each step when it is done.` };
+  }
+  return { title: `${nm} side placed → reflow`, items: ['12', '13', '14', '15'], auto: { 12: 'yes' }, go: 'Save ✓',
+    intro: `All ${nm.toLowerCase()} parts are placed. Check them, run the reflow, then do the final cleaning.` };
+}
+
+/** one KIP-2 pop-up. Resolves to { board, go: true|false } (false = Later), or null when cancelled */
+function kipAsk({ boards, board, title, intro, items, go, later = 'Later', cancel = false, auto = {} }) {
+  let bid = board;
+  return new Promise(resolve => {
+    let done = false;
+    const finish = v => { if (!done) { done = true; S.kipOpen = false; resolve(v); } };
+    S.kipOpen = true;
+    modal(`<h2>${esc(title)}</h2>
+      <div class="dim">${esc(intro)}</div>
+      ${boards && boards.length > 1 ? `<div class="field" style="margin-top:10px"><label>Assembly</label><select id="ksBoard">${boards.map(b => `<option value="${b.id}" ${b.id === bid ? 'selected' : ''}>${esc(b.serial)}</option>`).join('')}</select></div>` : ''}
+      <div id="ksItems" class="ks-items"></div>
+      <div class="modal-actions">${cancel ? '<button data-close>Cancel</button>' : ''}<div class="spacer"></div><button id="ksSkip">${esc(later)}</button><button class="primary" id="ksGo">${esc(go)}</button></div>`,
+    async (box, close) => {
+      const A = new Map();
+      const load = async () => {
+        A.clear();
+        for (const r of await call('kip', { board_id: bid })) A.set(r.item, { answer: r.answer, note: r.note });
+        for (const [id, v] of Object.entries(auto)) if (!(A.get(id) || {}).answer) A.set(id, { answer: v, note: '' });
+        paint();
+      };
+      const paint = () => {
+        $('#ksItems', box).innerHTML = items.map(kipItem).map(it => {
+          const a = (A.get(it.id) || {}).answer || '';
+          return `<div class="kitem ${a}" data-item="${it.id}"><div class="kno">${esc(it.no ?? it.id)}</div>
+            <div class="ktxt"><b>${esc(it.t)}</b><div class="dim">${esc(it.c)}</div></div>
+            <div class="kans"><div class="seg yn"><button data-a="yes" class="${a === 'yes' ? 'on' : ''}">✓ ${esc(KIP_YES[it.id] || 'Yes')}</button><button data-a="no" class="${a === 'no' ? 'on' : ''}">✗ No</button></div></div>
+            ${a === 'no' ? `<textarea class="knote" rows="2" placeholder="Why not? This goes into the report.">${esc((A.get(it.id) || {}).note || '')}</textarea>` : ''}</div>`;
+        }).join('');
+        $$('.kitem', box).forEach(row => {
+          const id = row.dataset.item;
+          $$('[data-a]', row).forEach(b => (b.onclick = () => {
+            const cur = A.get(id) || { answer: '', note: '' };
+            A.set(id, { answer: cur.answer === b.dataset.a ? '' : b.dataset.a, note: cur.note });
+            paint();
+            if ((A.get(id) || {}).answer === 'no') { const t = $(`.kitem[data-item="${id}"] .knote`, box); if (t) t.focus(); }
+          }));
+          const t = $('.knote', row); if (t) t.oninput = () => (A.get(id).note = t.value);
+        });
+      };
+      const sel = $('#ksBoard', box);
+      if (sel) sel.onchange = () => { bid = +sel.value; load(); };
+      const quit = () => { close(); finish(cancel ? null : { board: bid, go: false }); };
+      $$('[data-close]', box).forEach(b => (b.onclick = quit));
+      $('#modal').onmousedown = ev => { if (ev.target === $('#modal')) quit(); };
+      $('#modal').onEsc = quit;
+      $('#ksSkip', box).onclick = () => { close(); finish({ board: bid, go: false }); };
+      $('#ksGo', box).onclick = async () => {
+        const missing = items.map(kipItem).find(it => (A.get(it.id) || {}).answer === 'no' && !(A.get(it.id).note || '').trim());
+        if (missing) { toast(`Item ${(missing.no ?? missing.id) || 'IC'}: write why it is “No”`, 'err'); const t = $(`.kitem[data-item="${missing.id}"] .knote`, box); if (t) t.focus(); return; }
+        for (const id of items) { const a = A.get(id); if (a) await call('kip_set', { board_id: bid, item: id, answer: a.answer, note: a.answer === 'no' ? a.note : '' }); }
+        close(); finish({ board: bid, go: true });
+      };
+      await load();
+    }, true);
+  });
+}
+
+/** show a step unless it is answered or was already shown in this session */
+async function kipStage(bid, key, side, A) {
+  const tag = bid + ':' + key;
+  if (S.kipSeen.has(tag)) return null;
+  const def = kipStageDef(key, side);
+  if (!A) A = new Map((await call('kip', { board_id: bid })).map(r => [r.item, r]));
+  if (def.items.every(id => (A.get(id) || {}).answer)) return null;
+  S.kipSeen.add(tag);
+  return kipAsk({ board: bid, ...def });
+}
+
+/** before the first part of a side: solder paste (and cleaning before the second side) */
+async function kipBeforePlace(ids) {
+  const side = partSide(ids[0]);
+  if (boardStats(side).placed) return;
+  const bid = S.boardId;
+  if (!boardStats(1 - side).placed) {
+    await call('kip_set', { board_id: bid, item: '_first', answer: String(side), note: '' });
+    await kipStage(bid, 'paste1', side);
+  } else await kipStage(bid, 'paste2', side);
+}
+
+/** after a side is complete: verify, reflow, clean; then turn the board */
+async function kipAfterPlace(ids) {
+  const side = partSide(ids[0]), st = boardStats(side);
+  if (!st.total || st.placed < st.total) return;
+  S.kipBusy = true; // the usual "side done" toast waits for this
+  try {
+    const bid = S.boardId;
+    const A = new Map((await call('kip', { board_id: bid })).map(r => [r.item, r]));
+    const f = (A.get('_first') || {}).answer;
+    const first = f === '0' || f === '1' ? +f : boardStats(1 - side).placed < boardStats(1 - side).total ? side : 1 - side;
+    const key = !twoSided() || side === first ? 'side1' : 'side2';
+    const r = await kipStage(bid, key, side, A);
+    if (r && r.go && key === 'side1' && twoSided()) {
+      setSide(1 - side);
+      if (boardStats(1 - side).placed === 0) await kipStage(bid, 'paste2', 1 - side);
+    } else if (!r) sideDoneToast(side);
+  } finally { S.kipBusy = false; }
 }
 
 // ------------------------------------------------------------------ files dragged in from Explorer
@@ -612,6 +811,7 @@ function openImport(folder, files) {
         <datalist id="folderList">${S.folders.map(f => `<option value="${esc(f.name)}">`).join('')}</datalist></div>
       <div class="field"><label>Board name</label><input id="fBoard" placeholder="from the IPC-2581 file"></div>
       <div class="field"><label>Board version</label><input id="fRev" placeholder="e.g. Rev B, V1.2"></div>
+      <div class="field" style="grid-column:1/-1"><label>Model <span class="faint">· what this build is for; sets the reflow class in KIP-2</span></label>${modelSeg('fModel', '')}</div>
       <div class="field"><label>Assemblies <span class="faint">· how many boards you build</span></label>
         <div class="stepper"><button id="stMinus" tabindex="-1">−</button><input id="fCount" type="number" min="1" max="500" value="1"><button id="stPlus" tabindex="-1">＋</button></div></div>
     </div>
@@ -713,11 +913,13 @@ function openImport(folder, files) {
     $('#doImp', box).onclick = async () => {
       const fn = $('#fName', box);
       if (!fn.value.trim()) { toast('Choose the project this board belongs to', 'err'); fn.focus(); fn.classList.add('need'); return; }
+      const mOn = $('#fModel .on', box);
+      if (!mOn) { toast('Choose the model: BB / Prototype, EM or FM', 'err'); $('#fModel', box).classList.add('need'); return; }
       $('#doImp', box).disabled = true;
       try {
         const r = await call('import_project', {
           ipc: F.usePnp ? '' : F.ipc, pnp: F.usePnp ? F.pnp : '', bom: F.bom,
-          folder: $('#fName', box).value.trim(), board_name: $('#fBoard', box).value.trim(), revision: $('#fRev', box).value.trim(),
+          folder: $('#fName', box).value.trim(), board_name: $('#fBoard', box).value.trim(), revision: $('#fRev', box).value.trim(), model: mOn.dataset.m,
           assemblies: Math.max(1, +cnt.value || 1),
         });
         close(); toast('Board added', 'ok'); openProject(r.id, 'plan');
@@ -725,6 +927,7 @@ function openImport(folder, files) {
     };
     paint();
     $('#fName', box).oninput = () => $('#fName', box).classList.remove('need');
+    $$('#fModel [data-m]', box).forEach(b => (b.onclick = () => { $$('#fModel [data-m]', box).forEach(x => x.classList.toggle('on', x === b)); $('#fModel', box).classList.remove('need'); }));
     if (files && files.length) S.drop.drop(files, -1, -1);
     if (!fname) $('#fName', box).focus();
   }, true);
@@ -827,13 +1030,13 @@ function renderProject() {
   const next = {
     planned: `<button class="primary" data-state="assembly">Start assembly ▶</button>`,
     assembly: `<button data-state="planned" title="Back to planned">◀ Planned</button><button class="ok" data-state="done">Mark assembled ✓</button>`,
-    done: `<button data-state="assembly">Reopen</button>`,
+    done: `<button data-state="assembly">Reopen</button><button class="primary" id="pPdf" title="The filled-in KIP-2 form of this assembly as a PDF">📄 Generate report</button>`,
   }[p.state];
   main.innerHTML = `<div class="proj">
     <div class="proj-bar">
       <button class="ghost" id="back" title="Back to the project">←</button>
       <div class="ptitle"><b>${esc(pTitle(p))}</b>${p.name && p.name !== pTitle(p) ? `<span class="dim">${esc(p.name)}</span>` : ''}${p.revision ? `<span class="ver">${esc(p.revision)}</span>` : ''}<span class="state ${p.state}">${STATE_NAME[p.state]}</span></div>
-      <div class="tabs">${[['assemble', 'Assemble'], ['plan', 'Plan'], ['history', 'History'], ['report', 'Who did what']].map(([k, n]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${n}</button>`).join('')}</div>
+      <div class="tabs">${[['assemble', 'Assemble'], ['plan', 'Plan'], ['kip', 'KIP-2'], ['history', 'History'], ['report', 'Who did what']].map(([k, n]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${n}</button>`).join('')}</div>
       <div class="spacer"></div>
       <select id="boardSel" title="Which assembly (physical board) you are working on">${boards.map(b => `<option value="${b.id}" ${b.id === S.boardId ? 'selected' : ''}>${esc(b.serial)}</option>`).join('')}</select>
       <div class="prog" title="Placed on this board"><div class="bar"><div style="width:${st.pct}%"></div></div><span id="progTxt">${st.placed}/${st.total}</span></div>
@@ -845,13 +1048,14 @@ function renderProject() {
   setCrumbs([{ name: 'Projects', go: () => showFolders() }, { name: pf ? pf.name : 'Not in a project', go: () => showHome(false, p.folder_id || 0) }, { name: pTitle(p) + (p.revision ? ' ' + p.revision : '') }]);
   $$('[data-tab]').forEach(b => (b.onclick = () => { S.tab = b.dataset.tab; renderProject(); }));
   $$('[data-state]').forEach(b => (b.onclick = () => cardAction(p.id, { assembly: p.state === 'done' ? 'reopen' : 'start', done: 'finish', planned: 'back' }[b.dataset.state])));
+  if ($('#pPdf')) $('#pPdf').onclick = () => kipReport(p.id, S.boardId);
   $('#boardSel').onchange = async ev => { S.boardId = +ev.target.value; S.undo = []; await loadPlacements(); renderProject(); };
   renderTab();
 }
 
 function renderTab() {
   const body = $('#tabBody'); if (!body) return;
-  ({ assemble: renderAssemble, plan: renderPlan, history: renderHistory, report: renderReport }[S.tab] || renderAssemble)(body);
+  ({ assemble: renderAssemble, plan: renderPlan, kip: renderKip, history: renderHistory, report: renderReport }[S.tab] || renderAssemble)(body);
 }
 
 function updateProgress() {
@@ -1106,12 +1310,14 @@ async function setStatus(ids, status, note = '') {
   if (S.P.project.state !== 'assembly') { toast(S.P.project.state === 'planned' ? 'Start the assembly first (button at the top right).' : 'This project is archived. Reopen it to make changes.', 'err'); return false; }
   if (!S.me) { openWhoAmI(); return false; }
   if (status !== 'clear' && !(await allowedForRows(ids))) return false;
+  if (status === 'placed') await kipBeforePlace(ids);
   const prev = ids.map(id => { const p = S.pl.get(id); return { id, status: p ? p.status : 'clear', note: p ? p.note : '' }; });
   const rows = await call('place', { board_id: S.boardId, part_ids: ids, status, note });
   S.undo.push(prev); if (S.undo.length > 100) S.undo.shift();
   setPlacements(rows);
   try { S.dataVersion = await api('poll'); } catch { }
   renderBomList(); refreshSelection(); updateProgress();
+  if (status === 'placed') kipAfterPlace(ids);
   return true;
 }
 
@@ -1145,9 +1351,13 @@ function advanceLine() {
   const next = lines.slice(i + 1).concat(lines.slice(0, Math.max(i, 0))).find(x => !lineStats(x, S.side).done);
   if (next) { selectLine(next.id); return; }
   refreshSelection();
-  const o = 1 - S.side, rest = boardStats(o);
+  if (S.kipBusy) return; // the KIP-2 step takes over
+  sideDoneToast(S.side);
+}
+function sideDoneToast(side) {
+  const o = 1 - side, rest = boardStats(o);
   if (rest.total && rest.placed < rest.total)
-    toast(`${SIDE[S.side]} side done 🎉 ${rest.total - rest.placed} parts left on the ${SIDE[o].toLowerCase()}.`, 'ok', { label: `Turn the board: ${SIDE[o]}`, run: () => setSide(o) });
+    toast(`${SIDE[side]} side done 🎉 ${rest.total - rest.placed} parts left on the ${SIDE[o].toLowerCase()}.`, 'ok', { label: `Turn the board: ${SIDE[o]}`, run: () => setSide(o) });
   else toast('All rows in this view are placed 🎉', 'ok');
 }
 
@@ -1204,7 +1414,7 @@ function showTip(ref, ev) {
 }
 
 function onKey(ev) {
-  if (!$('#modal').classList.contains('hidden')) { if (ev.key === 'Escape') $('#modal').classList.add('hidden'); return; }
+  if (!$('#modal').classList.contains('hidden')) { if (ev.key === 'Escape') { const m = $('#modal'); if (m.onEsc) m.onEsc(); else m.classList.add('hidden'); } return; }
   const tag = (ev.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
   if (S.view !== 'project' || S.tab !== 'assemble') return;
@@ -1259,10 +1469,11 @@ function renderPlan(body) {
         <div class="field"><label>Project</label><select id="pFolder" ${ro ? 'disabled' : ''}><option value="0">— not in a project —</option>${S.folders.map(f => `<option value="${f.id}" ${f.id === p.folder_id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>
         <div class="field"><label>Board name</label><input id="pBoard" value="${esc(p.board_name)}" ${ro ? 'disabled' : ''}></div>
         <div class="field"><label>Label <span class="faint">· optional, e.g. order or batch number</span></label><input id="pName" value="${esc(p.name !== p.board_name ? p.name : '')}" ${ro ? 'disabled' : ''}></div>
+        <div class="field"><label>Model</label>${modelSeg('pModel', p.model, ro ? 'disabled' : '')}</div>
         <div class="field-row"><div class="field"><label>Board version</label><input id="pRev" value="${esc(p.revision)}" placeholder="e.g. Rev B" ${ro ? 'disabled' : ''}></div>
           <div class="field"><label>Target date</label><input type="date" id="pDate" value="${esc(p.target_date)}" ${ro ? 'disabled' : ''}></div></div>
         <div class="field"><label>Notes</label><textarea id="pNotes" rows="4" placeholder="Order numbers, special instructions…" ${ro ? 'disabled' : ''}>${esc(p.notes)}</textarea></div>
-        ${ro ? '' : `<div style="display:flex;gap:8px"><button class="primary" id="pSave">Save</button><div class="spacer"></div><button class="danger" id="pDel">Delete board</button></div>`}
+        <div style="display:flex;gap:8px">${ro ? '' : '<button class="primary" id="pSave">Save</button>'}<div class="spacer"></div><button class="danger" id="pDel">Delete board</button></div>
         <div class="hint">BOM: ${esc(fileName(p.bom_file) || '(from the drawing file)')}<br>Drawing: ${esc(fileName(p.source_file))} · ${fmtDate(p.created)}</div>
         ${ro ? '' : `<button id="pBom" title="Load a new version of the order BOM; placed parts stay placed">Replace BOM…</button>`}
       </div>
@@ -1288,19 +1499,17 @@ function renderPlan(body) {
           <td>${l.fit.length}</td><td class="dim" style="white-space:nowrap">${sideTxt(l)}</td><td class="dim">${esc(cleanFp(l.footprint))}</td><td class="dim mono" style="font-size:12px">${esc(l.order_pn)}</td>
           <td>${ro ? esc((user(l.assignee) || {}).name || '') : `<select data-assign>${opts(l.assignee)}</select>`}</td></tr>`).join('')}</tbody></table></div>
     </div></div>`;
+  $('#pDel').onclick = () => deleteBoard(p);
   if (ro) return;
 
   const pid = p.id;
+  $$('#pModel [data-m]').forEach(b => (b.onclick = () => $$('#pModel [data-m]').forEach(x => x.classList.toggle('on', x === b))));
   $('#pSave').onclick = async () => {
     const board = $('#pBoard').value.trim();
     if (!board) { toast('The board needs a name', 'err'); return; }
     if (+$('#pFolder').value !== (p.folder_id || 0)) await call('project_move', { id: pid, folder_id: +$('#pFolder').value || null });
-    await call('project_update', { id: pid, name: $('#pName').value.trim() || board, board_name: board, revision: $('#pRev').value, target_date: $('#pDate').value, notes: $('#pNotes').value });
+    await call('project_update', { id: pid, name: $('#pName').value.trim() || board, board_name: board, revision: $('#pRev').value, target_date: $('#pDate').value, notes: $('#pNotes').value, model: ($('#pModel .on') || { dataset: { m: '' } }).dataset.m });
     toast('Saved', 'ok'); await reloadProject();
-  };
-  $('#pDel').onclick = async () => {
-    if (!(await confirmBox('Delete this board?', `“${esc(pTitle(p))} ${esc(p.revision)}” and all its assembly records will be removed for everyone. This cannot be undone.`, 'Delete', true))) return;
-    await call('project_delete', { id: pid }); showHome();
   };
   $('#pBom').onclick = openReplaceBom;
   $$('.brow[data-b]').forEach(r => {
@@ -1347,7 +1556,7 @@ function renderPlan(body) {
 async function renderHistory(body) {
   body.innerHTML = `<div class="pad"><div class="faint">Loading…</div></div>`;
   const ev = await call('history', { project_id: S.P.project.id });
-  const name = { placed: 'Placed', clear: 'Removed', problem: 'Problem', state: 'State', assign: 'Assigned', import: 'Imported', board: 'Board' };
+  const name = { placed: 'Placed', clear: 'Removed', problem: 'Problem', state: 'State', assign: 'Assigned', import: 'Imported', board: 'Board', kip: 'KIP-2', move: 'Moved' };
   const detail = e => e.action === 'state' ? `→ ${STATE_NAME[e.detail] || e.detail}` : esc(e.detail);
   body.innerHTML = `<div class="pad"><h2>History</h2>
     <table><thead><tr><th>Time</th><th>Person</th><th>Board</th><th>Action</th><th>Details</th></tr></thead><tbody>
@@ -1504,3 +1713,244 @@ function renderSettings() {
 }
 
 boot();
+
+// ------------------------------------------------------------------ KIP-2 checklist (company form EMM-PRJ-KIP-2), one per assembly
+const KIP2 = {
+  name: 'KIP-2', phase: 'Before PCB placement',
+  ecss: [
+    'ECSS-Q-ST-70-38C – High-reliability soldering for surface-mount and through-hole connections',
+    'ECSS-Q-ST-10-09C – Nonconformance control system',
+    'ECSS-Q-ST-20C – Quality assurance',
+    'ECSS-Q-ST-70-01C – Cleanliness and contamination control',
+  ],
+  objective: 'Ensure components, PCB, stencil, and assembly preparation are correct before starting solder paste application and component placement.',
+  reflowClass: {
+    2: { label: 'Class 2 · BB / Prototype', text: 'BB / Prototypes: Class 2 → Process validation and control, periodic logging.' },
+    3: { label: 'Class 3 · EM', text: 'EM: Class 3 → Process validation plus documented, repeatable temperature profile logging with traceability for each relevant production run.' },
+    4: { label: 'Class 4 · FM', text: 'FM: Class 4 → Process validation plus documented, repeatable temperature profile logging with traceability for each relevant production run.' },
+  },
+  sections: [
+    { key: 'pre', title: 'KIP Checklist – Incoming Inspection', short: 'Before placement', items: [
+      { id: '1', t: 'PCB incoming inspection', c: 'PCB free from mechanical damage, warpage, contamination, and meets order specification', e: 'Visual inspection record' },
+      { id: '2', t: 'Stencil verification', c: 'Stencil matches PCB footprint design and is compatible with paste printer', e: 'Stencil inspection record' },
+      { id: '3', t: 'Assembly kit readiness', c: 'All required components sorted in kitting boxes, labelled, and complete', e: 'Component checklist' },
+      { id: 'ic', no: '', t: 'Check IC temperature limitations and recommended soldering times', c: 'From selected ICs the datasheets are to be checked for any temperature limitations and soldering times', e: 'Component datasheets, add remarks to PCB placement procedure' },
+      { id: '4', t: 'PCB cleaning', c: 'PCB cleaned per ECSS-Q-ST-70-01 requirements prior to paste printing', e: 'Cleaning log' },
+    ] },
+    { key: 's1', side: 1, title: 'KIP Checklist – First-Side Assembly', short: 'First side', items: [
+      { id: '5', t: 'First side: Solder paste printing', c: 'Paste applied with correct stencil, printer settings, and alignment', e: 'Printing log and high-resolution microscope photo. Share with QA/PA' },
+      { id: '6', t: 'First side: SMD placement', c: 'All SMDs on first side placed according to placement plan', e: 'Placement log', auto: 'place' },
+      { id: '7', t: 'KIP: Component verification on first side', c: 'Orientation, value, and DNP parts verified against BOM and placement drawing', e: 'Annotated microscope photo to be shared with PA/QA', kip: true },
+      { id: '8', t: 'First side: Reflow', c: 'Profile logging', e: 'Reflow log', reflow: true },
+      { id: '9', t: 'First side: Cleaning after reflow', c: 'Flux residues removed per ECSS-Q-ST-70-01', e: 'Cleaning log' },
+    ] },
+    { key: 's2', side: 2, title: 'KIP Checklist – Second-Side Assembly', short: 'Second side', items: [
+      { id: '10', t: 'PCB second-side cleaning', c: 'First side cleaned and dried before paste printing on second side', e: 'Cleaning log' },
+      { id: '11', t: 'Second side: Solder paste printing', c: 'Paste applied with correct stencil and alignment', e: 'Printing log and high-resolution microscope photo. Share with QA/PA' },
+      { id: '12', t: 'Second side: SMD placement', c: 'All SMDs on second side placed according to placement plan', e: 'Placement log', auto: 'place' },
+      { id: '13', t: 'KIP: Component verification of second side', c: 'Orientation, value, and DNP parts verified against BOM and placement drawing', e: 'Annotated microscope photo', kip: true },
+      { id: '14', t: 'Second side: Reflow', c: 'Profile logging', e: 'Reflow log', reflow: true },
+      { id: '15', t: 'Final cleaning', c: 'Entire assembly cleaned according to ECSS-Q-ST-70-01. EMM practise is to use "Kontakt LR Leiterplattenreiniger".', e: 'Cleaning log', always: true },
+    ] },
+  ],
+  note: 'Please take pictures of PCB front and back side! Highlight critical soldering points. Save pictures in project folder or insert into this sheet and print pdf.',
+};
+KIP2.sections.forEach(sec => sec.items.forEach(it => (it.sec = sec)));
+const KIP_ITEMS = KIP2.sections.flatMap(sec => sec.items);
+
+/** EMM-<project>-KIP-2-<board>, e.g. EMM-ADA-KIP-2-AT-C-S-LV */
+function kipRef(p) {
+  const F = folderOf(p.folder_id);
+  let board = (p.board_name || p.name || '').trim();
+  if (F && board.toLowerCase().startsWith(F.name.toLowerCase())) board = board.slice(F.name.length).trim();
+  const clean = s => s.replace(/[\s_]+/g, '-').replace(/^-+|-+$/g, '');
+  return `EMM-${clean(F ? F.name : 'PRJ')}-KIP-2-${clean(board) || 'XX'}`;
+}
+
+/** everything the checklist and the report need for one assembly */
+async function kipContext(pid, boardId) {
+  const P = S.P && S.P.project.id === pid ? S.P : indexProject(await call('project', { id: pid }));
+  if (!S.folders.length) S.folders = await call('folders');
+  const [all, rows] = await Promise.all([call('report', { project_id: pid }), call('kip', { board_id: boardId })]);
+  const board = P.boards.find(b => b.id === boardId) || P.boards[0];
+  const K = new Map(rows.map(r => [r.item, r]));
+  const fit = new Map(P.fitLines.flatMap(l => l.fit.map(p => [p.id, p])));
+  const placed = all.filter(r => r.board_id === board.id && r.status === 'placed' && fit.has(r.part_id));
+  // which side came first: the one placed first; otherwise the side with parts (top first)
+  const firstTs = s => placed.filter(r => (fit.get(r.part_id).side === 1 ? 1 : 0) === s).map(r => r.ts).sort()[0];
+  const has = [P.sideCount[0] > 0, P.sideCount[1] > 0];
+  let first = has[0] ? 0 : 1;
+  const f0 = (K.get('_first') || {}).answer;
+  if (has[0] && has[1]) { if (f0 === '0' || f0 === '1') first = +f0; else { const t0 = firstTs(0), t1 = firstTs(1); if (t1 && (!t0 || t1 < t0)) first = 1; } }
+  const sides = { 1: first, 2: has[0] && has[1] ? 1 - first : null };
+  const sideLog = s => {
+    const rs = placed.filter(r => (fit.get(r.part_id).side === 1 ? 1 : 0) === s);
+    const per = new Map(); for (const r of rs) per.set(r.user_id, (per.get(r.user_id) || 0) + 1);
+    return { n: rs.length, total: P.sideCount[s], last: rs.map(r => r.ts).sort().pop(), people: [...per.entries()].sort((a, b) => b[1] - a[1]) };
+  };
+  const lastTs = placed.map(r => r.ts).sort().pop() || '';
+  const assembled = (P.project.state === 'done' && P.project.finished ? P.project.finished : lastTs).slice(0, 10);
+  return { P, p: P.project, board, K, sides, sideLog, assembled, ref: (K.get('_ref') || {}).answer || kipRef(P.project) };
+}
+const kipNA = (ctx, it) => it.sec.side === 2 && ctx.sides[2] === null && !it.always;
+const kipSideName = (ctx, n) => (ctx.sides[n] === null ? '' : SIDE[ctx.sides[n]]);
+function kipPlaceText(ctx, it) {
+  const s = ctx.sides[it.sec.side]; if (s === null || s === undefined) return '';
+  const g = ctx.sideLog(s);
+  const who = g.people.map(([u, n]) => `${(user(u) || { name: '?' }).name} ${n}`).join(', ');
+  return `${SIDE[s]}: ${g.n}/${g.total} parts placed${who ? ' · ' + who : ''}${g.last ? ' · last ' + fmtTime(g.last) : ''}`;
+}
+
+async function renderKip(body) {
+  // redrawing after an answer keeps the page where it was
+  const old = $('.kip', body), keep = old ? old.scrollTop : 0;
+  if (!old) body.innerHTML = `<div class="pad"><div class="faint">Loading…</div></div>`;
+  const pid = S.P.project.id, bid = S.boardId;
+  const ctx = await kipContext(pid, bid);
+  if (S.tab !== 'kip' || S.boardId !== bid) return;
+  const { K, p } = ctx;
+  const val = k => (K.get(k) || {}).answer || '';
+  const need = KIP_ITEMS.filter(it => !kipNA(ctx, it));
+  const done = need.filter(it => val(it.id)).length, nos = need.filter(it => val(it.id) === 'no');
+  const cls = val('_class') || MODEL_CLASS[p.model] || '2';
+  const item = it => {
+    const k = K.get(it.id) || {}, a = k.answer || '', na = kipNA(ctx, it);
+    const by = k.ts && a ? `${esc((user(k.user_id) || { name: '' }).name)} · ${fmtTime(k.ts)}` : '';
+    return `<div class="kitem ${na ? 'na' : a}" data-item="${it.id}">
+      <div class="kno">${esc(it.no ?? it.id)}</div>
+      <div class="ktxt"><b>${esc(it.t)}</b><div class="dim">${esc(it.c)}${it.reflow ? ` · <span class="kcls">${esc((KIP2.reflowClass[cls] || KIP2.reflowClass[2]).text)}</span>` : ''}</div>
+        <div class="faint">Evidence: ${esc(it.e)}</div>
+        ${it.auto === 'place' && !na ? `<div class="kauto">📋 ${esc(kipPlaceText(ctx, it))}</div>` : ''}</div>
+      <div class="kans">${na ? '<span class="faint">not needed</span>' : `<div class="seg yn"><button data-a="yes" class="${a === 'yes' ? 'on' : ''}">✓ Yes</button><button data-a="no" class="${a === 'no' ? 'on' : ''}">✗ No</button></div>`}
+        <div class="kby faint">${by}</div></div>
+      ${a === 'no' && !na ? `<textarea class="knote" rows="2" placeholder="Why not? This goes into the report as an action item.">${esc(k.note || '')}</textarea>` : ''}
+    </div>`;
+  };
+  body.innerHTML = `<div class="kip">
+    <div class="box kip-head">
+      <div class="kh-top"><div><h2>KIP-2 checklist <span class="faint">· ${esc(ctx.board.serial)}</span></h2>
+        <div class="dim">${KIP2.objective}</div></div><div class="spacer"></div>
+        <div class="kprog"><b>${done}/${need.length}</b> answered${nos.length ? ` · <span class="bad">${nos.length} No</span>` : ''}<div class="bar"><div style="width:${need.length ? Math.round(100 * done / need.length) : 0}%"></div></div></div>
+        <button class="primary big" id="kPdf">📄 Generate report (PDF)</button></div>
+      <div class="field-row"><div class="field" style="flex:2"><label>Ref.</label><input id="kRef" value="${esc(ctx.ref)}"></div>
+        <div class="field"><label>Reflow profile logging${p.model ? ` <span class="faint">· board model ${esc(p.model)}</span>` : ''}</label><div class="seg" id="kCls">${Object.entries(KIP2.reflowClass).map(([k, c]) => `<button data-c="${k}" class="${cls === k ? 'on' : ''}">${esc(c.label)}</button>`).join('')}</div></div></div>
+    </div>
+    ${KIP2.sections.map(sec => `<div class="box ksec"><h3>${esc(sec.title)}${sec.side ? ` <span class="kside">${ctx.sides[sec.side] === null ? 'one-sided board: only final cleaning' : kipSideName(ctx, sec.side)}</span>` : ''}</h3>
+      ${sec.items.map(item).join('')}</div>`).join('')}
+    <div class="box"><h3>Action items <span class="faint">· every “No” becomes one</span></h3>
+      ${nos.length ? `<table class="ktable"><thead><tr><th>ID</th><th>Description</th><th>Responsible</th><th>Due date</th></tr></thead><tbody>
+        ${nos.map(it => `<tr><td>${esc(it.no ?? it.id) || 'IC'}</td><td>${esc(it.t)}${(K.get(it.id) || {}).note ? ': ' + esc(K.get(it.id).note) : ''}</td>
+          <td><input data-meta="_ai_${it.id}_resp" value="${esc(val('_ai_' + it.id + '_resp'))}"></td><td><input type="date" data-meta="_ai_${it.id}_due" value="${esc(val('_ai_' + it.id + '_due'))}"></td></tr>`).join('')}</tbody></table>`
+        : '<div class="faint">None.</div>'}</div>
+    <div class="grid2">
+      <div class="box"><h3>Conclusion</h3><textarea data-meta="_conclusion" rows="4" placeholder="e.g. Board assembled and inspected, no open points.">${esc(val('_conclusion'))}</textarea></div>
+      <div class="box"><h3>Approval signatures <span class="faint">· signed by hand on the printout</span></h3>
+        ${[['_prepared', 'Prepared by', val('_prepared') || (S.me ? S.me.name : '')], ['_pm', 'Project Manager', val('_pm')], ['_pa', 'Product Assurance', val('_pa')]].map(([k, l, v]) =>
+          `<div class="field-row"><div class="field" style="flex:2"><label>${l}</label><input data-meta="${k}" value="${esc(v)}"></div>
+            <div class="field"><label>Date</label><input type="date" data-meta="${k}_date" value="${esc(val(k + '_date') || ctx.assembled)}"></div></div>`).join('')}
+        <div class="faint">The date starts as the assembly date${ctx.assembled ? ` (${esc(fmtDate(ctx.assembled))})` : ''}.</div></div>
+    </div>
+    <div class="hint">⚠ ${esc(KIP2.note)}</div>
+  </div>`;
+  if (keep) $('.kip', body).scrollTop = keep;
+
+  const set = (item, answer, note = '') => call('kip_set', { board_id: bid, item, answer, note });
+  $$('.kitem[data-item]', body).forEach(row => {
+    const id = row.dataset.item;
+    $$('[data-a]', row).forEach(b => (b.onclick = async () => {
+      const cur = (K.get(id) || {}).answer || '';
+      const a = cur === b.dataset.a ? '' : b.dataset.a;
+      await set(id, a, a === 'no' ? (K.get(id) || {}).note || '' : '');
+      await renderKip(body);
+      if (a === 'no') { const t = $(`.kitem[data-item="${id}"] .knote`, body); if (t) t.focus(); }
+    }));
+    const t = $('.knote', row);
+    if (t) { let tm; t.oninput = () => { clearTimeout(tm); tm = setTimeout(() => set(id, 'no', t.value), 400); }; t.onblur = () => { clearTimeout(tm); set(id, 'no', t.value).then(() => renderKip(body)); }; }
+  });
+  $$('[data-meta]', body).forEach(el => (el.onchange = () => set(el.dataset.meta, el.value)));
+  $('#kRef', body).onchange = ev => set('_ref', ev.target.value.trim() === kipRef(p) ? '' : ev.target.value.trim());
+  $$('[data-c]', body).forEach(b => (b.onclick = async () => { await set('_class', b.dataset.c); renderKip(body); }));
+  $('#kPdf', body).onclick = () => kipReport(pid, bid);
+}
+
+/** the filled-in form as a printable page */
+function kipReportHtml(ctx) {
+  const { K, p, P, board } = ctx;
+  const val = k => (K.get(k) || {}).answer || '';
+  const cls = val('_class') || MODEL_CLASS[p.model] || '2';
+  const sdate = k => esc(fmtDate(val(k + '_date') || ctx.assembled));
+  const F = folderOf(p.folder_id);
+  const nos = KIP_ITEMS.filter(it => !kipNA(ctx, it) && val(it.id) === 'no');
+  const res = it => {
+    if (kipNA(ctx, it)) return '<span class="r-na">N/A</span>';
+    const a = val(it.id);
+    return a === 'yes' ? '<span class="r-yes">☑ Yes</span>&nbsp; ☐ No' : a === 'no' ? '☐ Yes&nbsp; <span class="r-no">☑ No</span>' : '☐ Yes&nbsp; ☐ No';
+  };
+  const remark = it => {
+    const k = K.get(it.id) || {}, bits = [esc(it.e)];
+    if (it.auto === 'place' && !kipNA(ctx, it)) bits.push(`<i>${esc(kipPlaceText(ctx, it))}</i>`);
+    if (k.answer === 'no' && k.note) bits.push(`<b>Not OK:</b> ${esc(k.note)}`);
+    if (k.answer && k.ts) bits.push(`<span class="by">${esc((user(k.user_id) || { name: '' }).name)}, ${esc(fmtTime(k.ts))}</span>`);
+    return bits.join('<br>');
+  };
+  // who placed what on this assembly
+  const people = [0, 1].flatMap(s => P.sideCount[s] ? [[s, ctx.sideLog(s)]] : []);
+  return `<div class="rp">
+    <table class="rp-head">
+      <tr><th>Ref.:</th><td><b>${esc(ctx.ref)}</b></td></tr>
+      <tr><th>Phase:</th><td>${esc(KIP2.phase)}</td></tr>
+      <tr><th>ECSS Ref.:</th><td>${KIP2.ecss.map(esc).join('<br>')}</td></tr>
+      <tr><th>Objective:</th><td>${esc(KIP2.objective)}</td></tr>
+    </table>
+    <table class="rp-info"><tr>
+      <td><span>Project</span>${esc(F ? F.name : '—')}</td><td><span>Board</span>${esc(p.board_name || p.name)}</td>
+      <td><span>Version</span>${esc(p.revision || '—')}</td><td><span>Model</span>${esc(p.model || '—')}</td><td><span>Assembly</span>${esc(board.serial)}</td>
+      <td><span>Assembled</span>${ctx.assembled ? esc(fmtDate(ctx.assembled)) : '—'}</td><td><span>Report</span>${esc(fmtDate(new Date().toISOString()))}</td></tr>
+      <tr><td colspan="7"><span>Placement</span>${people.map(([s, g]) => `${SIDE[s]} ${g.n}/${g.total}: ${g.people.map(([u, n]) => `${esc((user(u) || { name: '?' }).name)} ${n}`).join(', ') || '—'}`).join(' &nbsp;·&nbsp; ')}
+        &nbsp;·&nbsp; BOM rows ${P.lines.length} · ${esc(fileName(p.bom_file) || '')}</td></tr></table>
+    ${KIP2.sections.map(sec => `<h3>📝 ${esc(sec.title)}${sec.side && ctx.sides[sec.side] !== null ? ` <small>(${kipSideName(ctx, sec.side)})</small>` : ''}</h3>
+      <table class="rp-tab"><thead><tr><th class="c-no">No.</th><th class="c-it">Inspection Item</th><th class="c-cr">Acceptance Criteria</th><th class="c-res">Result</th><th class="c-ev">Evidence / Remarks</th><th class="c-ai">AI</th></tr></thead><tbody>
+      ${sec.items.map(it => `<tr class="${kipNA(ctx, it) ? 'na' : val(it.id)}"><td class="c-no">${esc(it.no ?? it.id)}</td><td class="c-it">${esc(it.t)}</td>
+        <td class="c-cr">${esc(it.c)}${it.reflow ? `:<br>${esc((KIP2.reflowClass[cls] || KIP2.reflowClass[2]).text)}` : ''}</td><td class="c-res">${res(it)}</td><td class="c-ev">${remark(it)}</td>
+        <td class="c-ai">${val(it.id) === 'no' && !kipNA(ctx, it) ? '●' : ''}</td></tr>`).join('')}</tbody></table>`).join('')}
+    <h3>Action Items</h3>
+    <table class="rp-tab"><thead><tr><th class="c-no">ID</th><th>Description</th><th style="width:22%">Responsible</th><th style="width:14%">Due Date</th></tr></thead><tbody>
+      ${nos.length ? nos.map(it => `<tr><td class="c-no">${esc(it.no ?? it.id) || 'IC'}</td><td>${esc(it.t)}${(K.get(it.id) || {}).note ? ': ' + esc(K.get(it.id).note) : ''}</td><td>${esc(val('_ai_' + it.id + '_resp'))}</td><td>${esc(fmtDate(val('_ai_' + it.id + '_due')))}</td></tr>`).join('')
+        : '<tr><td class="c-no">—</td><td>None</td><td></td><td></td></tr>'}</tbody></table>
+    <h3>Conclusion</h3><div class="rp-box">${esc(val('_conclusion')).replace(/\n/g, '<br>') || '&nbsp;'}</div>
+    <h3>Approval Signatures</h3>
+    <table class="rp-tab rp-sign"><thead><tr><th style="width:24%"></th><th style="width:28%">Name</th><th style="width:16%">Date</th><th>Signature</th></tr></thead><tbody>
+      <tr><td>Prepared By:</td><td>${esc(val('_prepared') || (S.me ? S.me.name : ''))}</td><td>${sdate('_prepared')}</td><td></td></tr>
+      <tr><td>Project Manager:</td><td>${esc(val('_pm'))}</td><td>${sdate('_pm')}</td><td></td></tr>
+      <tr><td>Product Assurance:</td><td>${esc(val('_pa'))}</td><td>${sdate('_pa')}</td><td></td></tr></tbody></table>
+    <div class="rp-note">Note: ${esc(KIP2.note)}</div>
+    <div class="rp-foot">Generated by PlaceTrack ${esc((S.settings || {}).version || '')} · ${esc(new Date().toLocaleString())}</div>
+  </div>`;
+}
+
+/** delete a board with everything recorded on it, after asking */
+async function deleteBoard(p) {
+  const what = `“${esc(pTitle(p))}${p.revision ? ' ' + esc(p.revision) : ''}”`;
+  const extra = p.state === 'done' ? ' It is <b>assembled</b>: its archive (who placed what, KIP-2 answers) goes too — generate the report first if you need it.' : '';
+  if (!(await confirmBox('Delete this board?', `${what} and all its assembly records will be removed for everyone.${extra} This cannot be undone.`, 'Delete board', true))) return;
+  await call('project_delete', { id: p.id });
+  toast('Board deleted', 'ok');
+  S.homeSel = null; showHome(false, p.folder_id || 0);
+}
+
+/** ask where (Desktop first), then print the filled-in form to PDF */
+async function kipReport(pid, boardId) {
+  const ctx = await kipContext(pid, boardId);
+  const name = ctx.ref + (ctx.P.boards.length > 1 ? '_' + ctx.board.serial.replace(/\s+/g, '-') : '');
+  const path = await call('report_path', { name });
+  if (!path) return;
+  let root = $('#printRoot');
+  if (!root) { root = document.createElement('div'); root.id = 'printRoot'; document.body.appendChild(root); }
+  root.innerHTML = kipReportHtml(ctx);
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  try {
+    await window.__TAURI_INTERNALS__.invoke('print_pdf', { path });
+    toast(`Report saved: ${fileName(path)}`, 'ok', { label: 'Show', run: () => call('reveal', { path }) });
+  } catch (err) { toast(String(err), 'err'); }
+  finally { root.innerHTML = ''; }
+}

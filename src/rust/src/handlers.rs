@@ -87,6 +87,23 @@ pub fn default_db() -> PathBuf {
     data_dir().join("projects.db")
 }
 
+/// the user's Desktop (also when Windows keeps it in OneDrive)
+pub fn desktop_dir() -> PathBuf {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) {
+            let path = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const _));
+            if let Some(path) = path {
+                return PathBuf::from(path);
+            }
+        }
+    }
+    std::env::var("USERPROFILE").map(|u| PathBuf::from(u).join("Desktop")).unwrap_or_else(|_| PathBuf::from("."))
+}
+
 /// this PC's settings
 pub fn settings_db() -> PathBuf {
     data_dir().join("settings.db")
@@ -216,6 +233,24 @@ pub fn dispatch(st: &AppState, name: &str, a: &Value) -> R {
                 Err(err) => Err(err),
             }
         }
+        // where to save the KIP report: asks, starting on the Desktop
+        "report_path" => {
+            let name: String = s(a, "name").chars().map(|ch| if "\\/:*?\"<>|".contains(ch) { '_' } else { ch }).collect();
+            let picked = rfd::FileDialog::new()
+                .set_title("Save the KIP report")
+                .add_filter("PDF", &["pdf"])
+                .set_directory(desktop_dir())
+                .set_file_name(format!("{name}.pdf"))
+                .save_file();
+            Ok(picked.map(|p| {
+                let p = if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")) { p } else { p.with_extension("pdf") };
+                json!(p.display().to_string())
+            }).unwrap_or(Value::Null))
+        }
+        "reveal" => {
+            std::process::Command::new("explorer").arg(format!("/select,{}", s(a, "path"))).spawn().map_err(e)?;
+            Ok(Value::Null)
+        }
         "open_folder" => {
             let what = s(a, "what");
             let path = match what.as_str() {
@@ -286,7 +321,7 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
         // ------------------------------------------------ projects
         "projects" => Ok(json!(rows(
             c,
-            "SELECT p.id, p.folder_id, p.sort, p.name, p.board_name, p.revision, p.state, p.target_date, p.notes, p.created, p.started, p.finished, p.source_kind,
+            "SELECT p.id, p.folder_id, p.sort, p.name, p.board_name, p.model, p.revision, p.state, p.target_date, p.notes, p.created, p.started, p.finished, p.source_kind,
                (SELECT COUNT(*) FROM parts WHERE project_id = p.id AND dnp = 0) AS nparts,
                (SELECT COUNT(*) FROM parts WHERE project_id = p.id AND dnp = 0 AND side = 1) AS nbottom,
                (SELECT COUNT(*) FROM placements pl JOIN boards b ON b.id = pl.board_id JOIN parts pa ON pa.id = pl.part_id
@@ -387,7 +422,7 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
             im.name = if n.is_empty() { board_name.clone() } else { n };
             let count = oi(a, "assemblies").unwrap_or(1).clamp(1, 500);
             let id = create_project(c, me, im, &source, kind, &bom)?;
-            c.execute("UPDATE projects SET board_name = ?2, revision = ?3 WHERE id = ?1", params![id, board_name, s(a, "revision")]).map_err(e)?;
+            c.execute("UPDATE projects SET board_name = ?2, revision = ?3, model = ?4 WHERE id = ?1", params![id, board_name, s(a, "revision"), s(a, "model")]).map_err(e)?;
             let folder = match oi(a, "folder_id") {
                 Some(f) => Some(f),
                 None if !s(a, "folder").is_empty() => Some(folder_id(c, &s(a, "folder"), None)?),
@@ -499,6 +534,9 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
                 params![id, n, s(a, "revision"), s(a, "target_date"), a.get("notes").and_then(|v| v.as_str()).unwrap_or(""), s(a, "board_name")],
             )
             .map_err(e)?;
+            if a.get("model").is_some() {
+                c.execute("UPDATE projects SET model = ?2 WHERE id = ?1", params![id, s(a, "model")]).map_err(e)?;
+            }
             Ok(Value::Null)
         }
         "project_state" => {
@@ -520,6 +558,35 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
         }
         "project_delete" => {
             c.execute("DELETE FROM projects WHERE id = ?1", [i(a, "id")?]).map_err(e)?;
+            Ok(Value::Null)
+        }
+
+        // ------------------------------------------------ KIP checklist, one per assembly (physical board)
+        "kip" => Ok(json!(rows(c, "SELECT item, answer, note, user_id, ts FROM kip WHERE board_id = ?1", [i(a, "board_id")?])?)),
+        "kip_set" => {
+            let board = i(a, "board_id")?;
+            let item = s(a, "item");
+            if item.is_empty() {
+                return Err("No checklist item".into());
+            }
+            let answer = a.get("answer").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let note = a.get("note").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let before: Option<(String, String)> =
+                c.query_row("SELECT answer, note FROM kip WHERE board_id = ?1 AND item = ?2", params![board, item], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(e)?;
+            if before.as_ref() == Some(&(answer.clone(), note.clone())) {
+                return Ok(Value::Null);
+            }
+            c.execute(
+                "INSERT OR REPLACE INTO kip(board_id, item, answer, note, user_id, ts) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![board, item, answer, note, me, now()],
+            )
+            .map_err(e)?;
+            // answers go into the history; the form's own fields (ref, names, …) do not
+            if !item.starts_with('_') && before.map(|b| b.0) != Some(answer.clone()) {
+                let pid: i64 = c.query_row("SELECT project_id FROM boards WHERE id = ?1", [board], |r| r.get(0)).map_err(e)?;
+                let a = if answer.is_empty() { "cleared".to_string() } else { answer.to_uppercase() };
+                log(c, pid, Some(board), me, "kip", &format!("KIP-2 item {item}: {a}"))?;
+            }
             Ok(Value::Null)
         }
 
@@ -901,6 +968,17 @@ mod tests {
         let board = p["boards"][0]["id"].as_i64().unwrap();
         assert_eq!(lines.len(), 4);
         assert_eq!(parts.len(), 5);
+
+        // KIP-2: answers per assembly, a "No" keeps its reason, the form's own fields are not logged
+        call(&mut c, Some(sina), "kip_set", json!({"board_id": board, "item": "1", "answer": "yes"}));
+        call(&mut c, Some(x), "kip_set", json!({"board_id": board, "item": "3", "answer": "no", "note": "C5012 missing"}));
+        call(&mut c, Some(sina), "kip_set", json!({"board_id": board, "item": "_ref", "answer": "EMM-ADA-KIP-2-AT-C-S-LV"}));
+        let k = call(&mut c, Some(sina), "kip", json!({"board_id": board}));
+        let get = |item: &str| k.as_array().unwrap().iter().find(|r| r["item"] == json!(item)).cloned().unwrap();
+        assert_eq!(get("3")["note"], json!("C5012 missing"));
+        assert_eq!(get("3")["user_id"], json!(x));
+        let h = call(&mut c, Some(sina), "history", json!({"project_id": pid}));
+        assert_eq!(h.as_array().unwrap().iter().filter(|e| e["action"] == json!("kip")).count(), 2);
 
         // plan: rows 1-2 me, 3-4 Alex
         let lid = |n: usize| lines[n]["id"].as_i64().unwrap();

@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.3.0** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.4.0** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -80,6 +80,25 @@ and the IPC-2581 file.
   allowed), and whether a problem needs a note.
 - **Database:** where the data is, and switching to a shared one.
 
+**Right-click** a project card or a board card for its menu: open, add a board, rename, generate the report, delete.
+
+## KIP-2 checklist and report
+
+Every assembly (physical board) has its own **KIP-2** tab: the company checklist EMM-PRJ-KIP-2 on one page —
+incoming inspection (1–4 and IC temperature limits), first side (5–9: paste, placement, KIP component check,
+reflow, cleaning), second side (10–15). Answer each item **Yes** or **No**; a **No** asks why, and that text goes into
+the report as an action item (with responsible and due date). **Start assembly** first asks the incoming inspection
+(1–4 and IC temperatures) for the assembly you pick, then the first-side solder paste (5), and opens the board.
+While you assemble, the next steps pop up by themselves: when a side is fully placed, *verify → reflow → clean*
+(6–9, with a **Reflow done** button), then **Turn the board** and the second side's cleaning and paste (10–11);
+after the second side, 12–15. **Later** skips a step; you can answer it in the KIP-2 tab. Placement items show
+what PlaceTrack logged (parts placed per side and by whom). The second side is marked *not needed* on one-sided boards; final cleaning always
+counts. The reflow profile class follows the board's **model**, chosen when the board is created (BB / Prototype → Class 2, EM → Class 3, FM → Class 4), and can be changed per assembly. Each signature has a date, which starts as the assembly date. Ref is filled in as
+`EMM-<project>-KIP-2-<board>`, e.g. `EMM-ADA-KIP-2-AT-C-S-LV`, and can be changed.
+
+**📄 Generate report** (in the KIP-2 tab, and next to Reopen / Open archive once a board is assembled) asks where
+to save — the Desktop by default — and writes the filled-in form as an A4 PDF, ready to print and sign.
+
 ## Your data
 
 Like Jarvis, the data lives in its own folder, `DB/`, next to `bin/`, as two databases:
@@ -126,6 +145,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.4.0 | 2026-12-20 | KIP-2 checklist per assembly (one page, Yes/No with reasons, action items) and an A4 PDF report with signature dates; KIP-2 steps pop up during assembly (incoming inspection, solder paste, reflow after each side, second side); board model BB / EM / FM chosen when the board is created, sets the reflow class; right-click menu on project and board cards (delete is there); Start assembly opens the board |
 | 0.3.0 | 2026-12-19 | Data in a `DB` folder next to `bin\` as two databases: `projects.db` (projects, boards, who placed what) and `settings.db` (this PC); nothing in %APPDATA% any more; the old `data\placetrack.db` and settings move there on the first start |
 | 0.2.4 | 2026-12-19 | The selected button in a button group (Settings, board filter) shows its full border |
 | 0.2.3 | 2026-12-19 | Add a board straight into a project: ＋ Board on the project card, or drop the BOM and IPC-2581 files on the card; a new board always needs a project |

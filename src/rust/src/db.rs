@@ -77,6 +77,14 @@ CREATE TABLE IF NOT EXISTS events(
   ts TEXT NOT NULL,
   action TEXT NOT NULL,
   detail TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS kip(
+  board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  item TEXT NOT NULL,
+  answer TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  user_id INTEGER,
+  ts TEXT,
+  PRIMARY KEY(board_id, item));
 CREATE TABLE IF NOT EXISTS config(
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL);
@@ -104,6 +112,7 @@ pub fn open(path: &Path) -> Result<Connection, String> {
         ("lines", "info", "TEXT NOT NULL DEFAULT '[]'"),
         ("projects", "bom_file", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "board_name", "TEXT NOT NULL DEFAULT ''"),
+        ("projects", "model", "TEXT NOT NULL DEFAULT ''"),
         ("projects", "folder_id", "INTEGER REFERENCES folders(id) ON DELETE SET NULL"),
         ("projects", "sort", "INTEGER NOT NULL DEFAULT 0"),
     ] {
