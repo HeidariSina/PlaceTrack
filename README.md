@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.6.0** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.6.1** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -97,9 +97,9 @@ size**, other parts by **part number**, with feeder / slot and notes. Enter the 
 resistors, caps and inductors of a board that are not in the library yet, with their sizes read from the footprint
 (IPC names like `RESC1005…` are metric, `(0402)` or a bare `0603` imperial); one click adds them.
 
-**Start assembly** first asks: **Full manual** or **Manual + PnP**, and shows how many rows and parts would go on the
-machine (also switchable in the Plan tab). With PnP, the BOM list shows the machine's rows first (blue **PnP** chip
-with the feeder) and the rows by hand below; unplaced machine parts are blue on the board. After the machine run,
+Right after **＋ New board** (before planning), PlaceTrack asks: **Full manual** or **Manual + PnP** (or *Decide later*: then **Start assembly** asks), and shows how many rows and parts would go on the
+machine. With PnP, the machine's rows are not assigned to people: the Plan tab shows them as **🤖 PnP machine** (with the feeder), and range or tick assigning skips them (also switchable on the board's page, in the **🤖 Pick and place** box, which also lists the machine rows and the resistors / caps / inductors not in the library yet, with ＋ to add them). With PnP, the BOM list shows the machine's rows first (blue **PnP** chip
+with the feeder) and the rows by hand below; machine parts are blue on the board: light blue with a dashed edge while waiting for the machine, solid blue once placed (parts placed by hand stay green). After the machine run,
 **🤖 Machine done** marks all machine parts of the side placed, and KIP-2 asks **5a / 11a: check the machine-placed
 parts** before placing by hand. Those two items count only on boards assembled with PnP.
 
@@ -169,6 +169,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.6.1 | 2026-12-20 | Full manual / Manual + PnP asked right after a new board, before planning; machine rows go to the 🤖 PnP machine, not to people (assigning skips them); PnP box on the board page (switch, machine rows, rows missing from the library with ＋); machine-placed parts solid blue, waiting ones light blue dashed, hand-placed stay green |
 | 0.6.0 | 2026-12-20 | Pick-and-place machine: PnP library in its own `DB/pnp.db` (value + size, imperial and metric converted both ways, or part number; feeder), add missing parts from a board; at Start assembly choose Full manual or Manual + PnP; machine rows first and blue on the board, **Machine done** button; KIP-2 items 5a / 11a check the machine parts before placing by hand |
 | 0.5.0 | 2026-12-20 | Pin 1 marker: a cyan dot on pin 1 of ICs, transistors, connectors and polarised parts, from the pad numbers (shows even without a silkscreen dot); Settings: all parts, selected row or off |
 | 0.4.2 | 2026-12-20 | Placing never takes a part off again (↺ Clear or Ctrl+Z do that); not-fitted (DNP) parts shown in purple with a cross; KIP-2 pop-ups don't close on a click beside them; Plan panel fields fit (target date no longer pushes it sideways) |

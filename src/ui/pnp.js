@@ -217,7 +217,7 @@ const SK_MACHINE = `<svg viewBox="0 0 160 110" class="sk"><rect x="18" y="62" wi
   <rect x="84" y="20" width="9" height="5" rx="1" class="sk-part"/><path d="M96 14 L88 24" class="sk-tool thin"/></svg>`;
 
 /** at Start assembly: full manual, or manual + PnP. Resolves to 'manual' | 'pnp', or null when cancelled */
-async function chooseMode(pid) {
+async function chooseMode(pid, fresh) {
   await loadPnpLib();
   const P = applyPnp(indexProject(await call('project', { id: pid })), true);
   const n = P.pnpLines.length, parts = P.pnpLines.reduce((t, l) => t + l.fit.length, 0);
@@ -226,7 +226,7 @@ async function chooseMode(pid) {
   return new Promise(resolve => {
     let done = false; const finish = v => { if (!done) { done = true; resolve(v); } };
     modal(`<h2>How is this board assembled?</h2>
-      <div class="dim">${esc(pTitle(P.project))}${P.project.revision ? ' ' + esc(P.project.revision) : ''} · ${P.fitLines.length} BOM rows, ${P.fitLines.reduce((t, l) => t + l.fit.length, 0)} parts. You can change it later in the Plan tab.</div>
+      <div class="dim">${esc(pTitle(P.project))}${P.project.revision ? ' ' + esc(P.project.revision) : ''} · ${P.fitLines.length} BOM rows, ${P.fitLines.reduce((t, l) => t + l.fit.length, 0)} parts. With PnP, the machine's rows go to the machine, not to a person, when you plan. You can change it later on the board's page.</div>
       <div class="mode-cards">
         <button class="mode-card ${cur === 'manual' ? 'on' : ''}" data-mode="manual">${SK_HAND}
           <b>Full manual</b><span>Every part placed by hand, row by row from the BOM.</span></button>
@@ -235,7 +235,7 @@ async function chooseMode(pid) {
             : 'No BOM row of this board is in the PnP library yet.'}</span>
           ${n ? '' : '<a href="#" id="mLib">Open the PnP library</a>'}</button>
       </div>
-      <div class="modal-actions"><button data-close>Cancel</button></div>`,
+      <div class="modal-actions"><button data-close>${fresh ? 'Decide later' : 'Cancel'}</button></div>`,
     (box, close) => {
       $$('[data-mode]', box).forEach(b => (b.onclick = async ev => {
         if (ev.target.id === 'mLib') return;
@@ -269,4 +269,38 @@ async function pnpDone() {
     toast(`${ids.length} machine parts placed`, 'ok');
     await kipPnpCheck(side);
   }
+}
+
+// ------------------------------------------------------------------ on the board page: manual or PnP, and what the library is missing
+function pnpPanelHtml(P) {
+  const p = P.project, ro = p.state === 'done';
+  const all = P.fitLines.map(l => ({ l, m: pnpMatch(l) }));
+  const mach = all.filter(x => x.m), miss = all.filter(x => !x.m && lineKind(x.l));
+  const parts = mach.reduce((t, x) => t + x.l.fit.length, 0);
+  const side = s => mach.reduce((t, x) => t + x.l.sides[s].length, 0);
+  return `<div class="box pnp-panel" id="pnpPanel">
+    <div class="pp-head"><h3>🤖 Pick and place</h3>
+      <div class="seg" id="dMode"><button data-mode="manual" class="${p.mode !== 'pnp' ? 'on' : ''}" ${ro ? 'disabled' : ''}>✋ Full manual</button><button data-mode="pnp" class="${p.mode === 'pnp' ? 'on' : ''}" ${ro || !mach.length ? 'disabled' : ''}>🤖 Manual + PnP</button></div>
+      <span class="dim">${mach.length ? `<b class="pnpc">${mach.length} row${mach.length > 1 ? 's' : ''} · ${parts} parts</b> in the library (top ${side(0)}, bottom ${side(1)})` : 'No row of this board is in the library yet'}</span>
+      <div class="spacer"></div><button class="ghost" id="dLib">Open the PnP library</button></div>
+    ${mach.length ? `<div class="pp-chips">${mach.map(({ l, m }) => `<span class="pp-chip" title="Row ${l.row}: ${esc(l.fit.map(x => x.refdes).join(', '))}"><b>${esc(l.value || m.mpn)}</b> ${esc(m.size_imp || '')}${m.size_met ? '<i>/' + esc(m.size_met) + '</i>' : ''} <span>×${l.fit.length}</span>${m.feeder ? ` <em>${esc(m.feeder)}</em>` : ''}</span>`).join('')}</div>` : ''}
+    ${miss.length ? `<details class="pp-miss" ${mach.length ? '' : 'open'}><summary>${miss.length} resistor / capacitor / inductor row${miss.length > 1 ? 's' : ''} not in the library</summary>
+      <div class="pp-chips">${miss.map(({ l }) => { const sp = lineSpec(l); const ok = sp.size && sp.value != null; return `<span class="pp-chip miss" data-l="${l.id}" title="Row ${l.row} · ${esc(cleanFp(l.footprint))}"><b>${esc(l.value)}</b> ${sp.size ? esc(sp.size.imp) + '<i>/' + esc(sp.size.met) + '</i>' : '<span class="bad">size?</span>'} <span>×${l.fit.length}</span>
+        ${ok ? '<button class="ghost" data-add title="Add to the PnP library">＋</button>' : ''}</span>`; }).join('')}</div></details>` : ''}
+  </div>`;
+}
+function wirePnpPanel(el, P, again) {
+  const pid = P.project.id;
+  $$('#dMode [data-mode]', el).forEach(b => (b.onclick = async () => {
+    if (b.classList.contains('on')) return;
+    await call('project_mode', { id: pid, mode: b.dataset.mode });
+    toast(b.dataset.mode === 'pnp' ? 'Manual + PnP' : 'Full manual', 'ok'); again();
+  }));
+  const lib = $('#dLib', el); if (lib) lib.onclick = () => showPnp();
+  $$('.pp-chip.miss [data-add]', el).forEach(b => (b.onclick = async () => {
+    const l = P.lineById.get(+b.closest('[data-l]').dataset.l), sp = lineSpec(l);
+    await call('pnp_save', { kind: sp.kind, value: l.value, value_num: sp.value, size_imp: sp.size.imp, size_met: sp.size.met, mpn: '', feeder: '', notes: '' });
+    await loadPnpLib();
+    toast(`Added ${KIND_NAME[sp.kind]} ${l.value} ${sp.size.imp} to the library`, 'ok'); again();
+  }));
 }

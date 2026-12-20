@@ -571,7 +571,7 @@ async function renderDetail(quiet) {
 
   // who does what: assigned row ranges + parts placed
   const load = new Map();
-  for (const l of P.lines) { if (!l.assignee) continue; if (!load.has(l.assignee)) load.set(l.assignee, []); load.get(l.assignee).push(l.row); }
+  for (const l of P.lines) { if (!l.assignee || l.pnp) continue; if (!load.has(l.assignee)) load.set(l.assignee, []); load.get(l.assignee).push(l.row); }
   const placedBy = new Map();
   for (const r of rep) if (r.status === 'placed' && fitIds.has(r.part_id)) placedBy.set(r.user_id, (placedBy.get(r.user_id) || 0) + 1);
   const people = [...new Set([...load.keys(), ...placedBy.keys()])].map(uid => {
@@ -579,6 +579,7 @@ async function renderDetail(quiet) {
     return `<div class="pp"><span class="dot" style="--c:${u.color}"></span><b>${esc(u.name)}</b>
       <span class="dim">${load.has(uid) ? 'rows ' + ranges(load.get(uid)) : 'no rows assigned'}</span><span class="spacer"></span><span>${placedBy.get(uid) || 0} placed</span></div>`;
   }).join('') || '<div class="faint">Nobody assigned yet. Assign rows in the Plan tab.</div>';
+  const machine = P.pnpLines.length ? `<div class="pp"><span class="dot" style="--c:#2f6fd6"></span><b class="pnpc">🤖 PnP machine</b><span class="dim">rows ${ranges(P.pnpLines.map(l => l.row))}</span><span class="spacer"></span><span>${P.pnpLines.reduce((t, l) => t + l.fit.length, 0)} parts</span></div>` : '';
   const actName = { placed: 'placed', clear: 'removed', problem: 'problem', state: 'state', assign: 'assigned', import: 'imported', board: 'assembly', kip: 'KIP-2', move: 'moved' };
   const recent = hist.slice(0, 6).map(e => {
     const u = user(e.user_id);
@@ -602,7 +603,7 @@ async function renderDetail(quiet) {
       <div class="tile ${late ? 'late' : ''}"><span>Target</span><b class="tdate">${p.target_date ? fmtDate(p.target_date) : '—'}</b><small>${late ? 'late' : p.target_date ? 'planned' : 'no date'}</small></div>
     </div>
     <div class="d-board">
-      <div class="d-board-head"><b>Board</b><span class="faint">top and bottom · placed parts in green · double-click to open</span><div class="spacer"></div>
+      <div class="d-board-head"><b>Board</b><span class="faint">top and bottom · placed parts in green${p.mode === 'pnp' ? ', machine parts in blue' : ''} · double-click to open</span><div class="spacer"></div>
         ${P.boards.length > 1 ? `<select id="dBoard">${P.boards.map(b => `<option value="${b.id}" ${b.id === S.detail.board ? 'selected' : ''}>${esc(b.serial)}</option>`).join('')}</select>` : ''}</div>
       <div class="d-canvas"><canvas id="dcv"></canvas></div>
     </div>
@@ -610,10 +611,12 @@ async function renderDetail(quiet) {
       <div class="box"><h3>Assemblies</h3>${P.boards.map(b => { const x = per(b); return `<div class="asmrow"><b>${esc(b.serial)}</b>
         <span class="lbl">Top</span>${bar(x.top, nTop)}<span class="num">${x.top}/${nTop}</span>
         <span class="lbl">Bottom</span>${bar(x.bot, nBot)}<span class="num">${x.bot}/${nBot}</span>${x.prob ? `<span class="pc-warn">⚠ ${x.prob}</span>` : '<span></span>'}</div>`; }).join('')}</div>
-      <div class="box"><h3>Who does what</h3>${people}</div>
+      <div class="box"><h3>Who does what</h3>${machine}${people}</div>
       <div class="box"><h3>Recent activity</h3><div class="evs">${recent}</div></div>
     </div>
+    ${pnpPanelHtml(P)}
   </div>`;
+  wirePnpPanel(el, P, () => renderDetail(true));
   $('#dOpen').onclick = () => openProject(id);
   if ($('#dPdf')) $('#dPdf').onclick = () => kipReport(id, S.detail.board);
   $$('[data-act]', el).forEach(b => (b.onclick = () => cardAction(id, b.dataset.act)));
@@ -625,7 +628,11 @@ async function drawDetailBoard() {
   const D = S.detail; if (!D || !$('#dcv')) return;
   const pl = new Map((await call('placements', { board_id: D.board })).map(r => [r.part_id, r]));
   const bv = new BoardView({
-    state: ref => { const part = D.P.partByRef.get(ref); const s = part && pl.get(part.id); return s ? { st: s.status } : {}; },
+    state: ref => {
+      const part = D.P.partByRef.get(ref); if (!part) return {};
+      const s = pl.get(part.id), l = D.P.lineById.get(part.line_id), m = l && l.pnp;
+      return s ? { st: m && s.status === 'placed' ? 'pnpdone' : s.status } : m ? { st: 'pnp' } : {};
+    },
     onPick: () => { }, onToggle: () => openProject(D.id), onHover: (ref, ev) => { if (S.view === 'home') showTipHome(ref, ev, D.P, pl); },
   });
   bv.setGeometry(D.P.geometry || { bbox: [0, 0, 10, 10], parts: [], pads: [], outline: [] });
@@ -654,7 +661,8 @@ async function cardAction(id, act) {
     if (open > 0 && !(await confirmBox('Mark as assembled?', `${open} part${open > 1 ? 's are' : ' is'} not marked as placed yet. The project moves to the archive and becomes read-only.`, 'Mark assembled'))) return;
   }
   if (act === 'start') {
-    if (!(await chooseMode(id))) return; // closed: not started
+    const pr = S.P && S.P.project.id === id ? S.P.project : (await call('projects')).find(x => x.id === id);
+    if (!(pr && pr.mode) && !(await chooseMode(id))) return; // not chosen yet and closed: not started
     const board = await kipStartCheck(id);
     if (board === null) return; // closed without starting
     await call('project_state', { id, state: st });
@@ -984,7 +992,9 @@ function openImport(folder, files) {
           folder: $('#fName', box).value.trim(), board_name: $('#fBoard', box).value.trim(), revision: $('#fRev', box).value.trim(), model: mOn.dataset.m,
           serials: parseSerials(snIn.value),
         });
-        close(); toast('Board added', 'ok'); openProject(r.id, 'plan');
+        close(); toast('Board added', 'ok');
+        await chooseMode(r.id, true); // before planning: machine rows are not assigned to people
+        openProject(r.id, 'plan');
       } catch { $('#doImp', box).disabled = false; }
     };
     paint();
@@ -1173,7 +1183,7 @@ function renderAssemble(body) {
         <button id="byUser" title="Color placed parts by the person who placed them">Color by person</button>
         <button id="fabT" title="Show the assembly drawing layer">Assembly layer</button>
         <div class="spacer"></div>
-        <div class="legend"><span><i style="background:#ff4848"></i>to place</span><span><i style="background:#2ecc71"></i>placed</span><span><i style="background:#ff9f1c"></i>problem</span>${isPnpMode() ? '<span><i style="background:#408cff"></i>PnP (machine)</span>' : ''}<span><i style="background:#c792ff"></i>not fitted (DNP)</span><span><i class="lg-pin1"></i>pin 1</span></div>
+        <div class="legend"><span><i style="background:#ff4848"></i>to place</span><span><i style="background:#2ecc71"></i>placed</span><span><i style="background:#ff9f1c"></i>problem</span>${isPnpMode() ? '<span><i class="lg-pnp"></i>PnP to place</span><span><i style="background:#2f6fd6"></i>PnP placed</span>' : ''}<span><i style="background:#c792ff"></i>not fitted (DNP)</span><span><i class="lg-pin1"></i>pin 1</span></div>
       </div>
       <div class="canvas-wrap"><canvas id="cv"></canvas></div>
       <div class="linebar" id="lineBar"></div>
@@ -1191,8 +1201,9 @@ function renderAssemble(body) {
       state: ref => {
         const part = S.P.partByRef.get(ref); if (!part) return {};
         if (part.dnp) return { st: 'dnp' };
-        const s = S.pl.get(part.id);
-        if (!s) { const l = S.P.lineById.get(part.line_id); return l && l.pnp ? { st: 'pnp' } : {}; }
+        const s = S.pl.get(part.id), pl = S.P.lineById.get(part.line_id), mach = pl && pl.pnp;
+        if (!s) return mach ? { st: 'pnp' } : {};
+        if (mach && s.status === 'placed') return { st: 'pnpdone' };
         const u = user(s.user_id);
         return { st: s.status, color: u && u.color };
       },
@@ -1278,7 +1289,7 @@ function renderBomList() {
       <div class="cnt">${s.done ? '✓ ' : ''}${s.placed}/${s.total}</div>
       <div class="info"><div class="val">${esc(lineTitle(l))}${l.pnp ? `<span class="pnp-chip" title="Placed by the machine${l.pnp.feeder ? ' · feeder ' + esc(l.pnp.feeder) : ''}">PnP${l.pnp.feeder ? ' · ' + esc(l.pnp.feeder) : ''}</span>` : ''}</div><div class="desc">${esc(lineSub(l))}</div>
         <div class="refs">${esc(l.sides[S.side].map(p => p.refdes).join(', '))}${elsewhere ? ` <span class="faint">+${elsewhere} on ${SIDE[other].toLowerCase()}</span>` : ''}</div></div>
-      ${u ? `<div class="who" style="--c:${u.color}" title="Assigned to ${esc(u.name)}">${esc(initials(u.name))}</div>` : `<div class="who none" title="Not assigned"></div>`}
+      ${l.pnp ? `<div class="who" style="--c:#2f6fd6" title="PnP machine">🤖</div>` : u ? `<div class="who" style="--c:${u.color}" title="Assigned to ${esc(u.name)}">${esc(initials(u.name))}</div>` : `<div class="who none" title="Not assigned"></div>`}
     </div>`;
   };
   const onlyOther = S.P.fitLines.filter(l => !l.sides[S.side].length).length;
@@ -1386,7 +1397,7 @@ function currentIds() {
 async function allowedForRows(ids) {
   if (!S.me) return true;
   const rows = new Set(ids.map(id => S.P.partById.get(id)).filter(p => p && p.line_id != null).map(p => p.line_id));
-  const foreign = [...rows].map(r => S.P.lineById.get(r)).filter(l => l && l.assignee && l.assignee !== S.me.id);
+  const foreign = [...rows].map(r => S.P.lineById.get(r)).filter(l => l && !l.pnp && l.assignee && l.assignee !== S.me.id);
   if (!foreign.length) return true;
   const rule = conf('assignRule');
   if (rule === 'allow') return true;
@@ -1547,14 +1558,14 @@ function renderPlan(body) {
 
   const load = new Map();
   for (const l of lines) {
-    const k = l.assignee || 0;
+    const k = l.pnp ? 'pnp' : l.assignee || 0;
     if (!load.has(k)) load.set(k, { lines: 0, parts: 0, rows: [] });
     const o = load.get(k); o.lines++; o.parts += l.fit.length; o.rows.push(l.row);
   }
-  const loadHtml = [...load.entries()].sort((a, b) => (a[0] === 0) - (b[0] === 0)).map(([k, o]) => {
-    const u = user(k);
-    return `<span>${u ? `<span class="dot" style="--c:${u.color}"></span>` : '<span class="dot" style="--c:transparent;border:1px dashed #555"></span>'}</span>
-      <span>${u ? esc(u.name) : '<span class="faint">Not assigned</span>'}<div class="ranges">rows ${ranges(o.rows)}</div></span>
+  const loadHtml = [...load.entries()].sort((a, b) => (b[0] === 'pnp') - (a[0] === 'pnp') || (a[0] === 0) - (b[0] === 0)).map(([k, o]) => {
+    const u = k === 'pnp' ? null : user(k);
+    return `<span>${k === 'pnp' ? '<span class="dot" style="--c:#2f6fd6"></span>' : u ? `<span class="dot" style="--c:${u.color}"></span>` : '<span class="dot" style="--c:transparent;border:1px dashed #555"></span>'}</span>
+      <span>${k === 'pnp' ? '<b class="pnpc">🤖 PnP machine</b>' : u ? esc(u.name) : '<span class="faint">Not assigned</span>'}<div class="ranges">rows ${ranges(o.rows)}</div></span>
       <span class="dim">${o.lines} rows · ${o.parts} parts</span>`;
   }).join('');
   const sideTxt = l => [l.sides[0].length ? `T ${l.sides[0].length}` : '', l.sides[1].length ? `B ${l.sides[1].length}` : ''].filter(Boolean).join(' · ');
@@ -1566,8 +1577,6 @@ function renderPlan(body) {
         <div class="field"><label>Board name</label><input id="pBoard" value="${esc(p.board_name)}" ${ro ? 'disabled' : ''}></div>
         <div class="field"><label>Label <span class="faint">· optional, e.g. order or batch number</span></label><input id="pName" value="${esc(p.name !== p.board_name ? p.name : '')}" ${ro ? 'disabled' : ''}></div>
         <div class="field"><label>Model</label>${modelSeg('pModel', p.model, ro ? 'disabled' : '')}</div>
-        <div class="field"><label>Assembly</label><div class="seg model-seg" id="pMode"><button type="button" data-mode="manual" class="${p.mode !== 'pnp' ? 'on' : ''}" ${ro ? 'disabled' : ''}>✋ Full manual</button><button type="button" data-mode="pnp" class="${p.mode === 'pnp' ? 'on' : ''}" ${ro ? 'disabled' : ''}>🤖 Manual + PnP</button></div>
-          <div class="faint" style="font-size:12px">${(() => { const n = S.P.fitLines.filter(l => pnpMatch(l)); return n.length ? `${n.length} BOM row${n.length > 1 ? 's' : ''} (${n.reduce((t, l) => t + l.fit.length, 0)} parts) are in the PnP library` : 'No BOM row is in the PnP library yet'; })()}</div></div>
         <div class="field-row"><div class="field"><label>Board version</label><input id="pRev" value="${esc(p.revision)}" placeholder="e.g. Rev B" ${ro ? 'disabled' : ''}></div>
           <div class="field"><label>Target date</label><input type="date" id="pDate" value="${esc(p.target_date)}" ${ro ? 'disabled' : ''}></div></div>
         <div class="field"><label>Notes</label><textarea id="pNotes" rows="4" placeholder="Order numbers, special instructions…" ${ro ? 'disabled' : ''}>${esc(p.notes)}</textarea></div>
@@ -1579,7 +1588,7 @@ function renderPlan(body) {
         <div class="blist">${boards.map(b => `<div class="brow" data-b="${b.id}"><input value="${esc(b.serial)}" ${ro ? 'disabled' : ''}>${ro ? '' : `<button class="ghost danger" data-del title="Remove board">✕</button>`}</div>`).join('')}</div>
         ${ro ? '' : `<div class="brow"><input id="newBoard" placeholder="Name or serial (optional)"><button id="addBoard">Add assembly</button></div>`}
       </div>
-      <div class="box"><h3>Who does what</h3><div class="load">${loadHtml}</div></div>
+      <div class="box"><h3>Who does what</h3>${p.mode === 'pnp' ? `<div class="hint">🤖 Manual + PnP: the machine's rows are not assigned to people. Change it on the board's page.</div>` : ''}<div class="load">${loadHtml}</div></div>
     </div>
     <div class="plan-main">
       ${ro ? '' : `<div class="assign-bar">
@@ -1589,20 +1598,19 @@ function renderPlan(body) {
       </div>`}
       <div class="table-wrap"><table>
         <thead><tr>${ro ? '' : '<th style="width:30px"><input type="checkbox" id="pickAll"></th>'}<th>Row</th><th>Component</th><th>Designators</th><th>Qty</th><th>Side</th><th>Footprint</th><th>Order no.</th><th>Assigned to</th></tr></thead>
-        <tbody>${lines.map(l => `<tr data-l="${l.id}" class="${S.picked.has(l.id) ? 'picked' : ''}">
-          ${ro ? '' : `<td><input type="checkbox" data-pick ${S.picked.has(l.id) ? 'checked' : ''}></td>`}
+        <tbody>${lines.map(l => `<tr data-l="${l.id}" class="${S.picked.has(l.id) ? 'picked' : ''} ${l.pnp ? 'pnp-row' : ''}">
+          ${ro ? '' : l.pnp ? '<td></td>' : `<td><input type="checkbox" data-pick ${S.picked.has(l.id) ? 'checked' : ''}></td>`}
           <td class="dim">${l.row}</td>
           <td><b>${esc(lineTitle(l))}</b>${l.value && l.part_number ? `<div class="desc">${esc(l.part_number)}</div>` : ''}</td>
           <td class="refs-cell" title="${esc(l.fit.map(p => p.refdes).join(', '))}">${esc(l.fit.map(p => p.refdes).join(', '))}${l.dnpParts.length ? ` <span class="faint">(+${l.dnpParts.length} not fitted)</span>` : ''}</td>
           <td>${l.fit.length}</td><td class="dim" style="white-space:nowrap">${sideTxt(l)}</td><td class="dim">${esc(cleanFp(l.footprint))}</td><td class="dim mono" style="font-size:12px">${esc(l.order_pn)}</td>
-          <td>${ro ? esc((user(l.assignee) || {}).name || '') : `<select data-assign>${opts(l.assignee)}</select>`}</td></tr>`).join('')}</tbody></table></div>
+          <td>${l.pnp ? `<span class="pnp-chip big">🤖 PnP machine${l.pnp.feeder ? ' · ' + esc(l.pnp.feeder) : ''}</span>` : ro ? esc((user(l.assignee) || {}).name || '') : `<select data-assign>${opts(l.assignee)}</select>`}</td></tr>`).join('')}</tbody></table></div>
     </div></div>`;
   $('#pDel').onclick = () => deleteBoard(p);
   if (ro) return;
 
   const pid = p.id;
   $$('#pModel [data-m]').forEach(b => (b.onclick = () => $$('#pModel [data-m]').forEach(x => x.classList.toggle('on', x === b))));
-  $$('#pMode [data-mode]').forEach(b => (b.onclick = async () => { await call('project_mode', { id: pid, mode: b.dataset.mode }); toast(b.dataset.mode === 'pnp' ? 'Manual + PnP' : 'Full manual', 'ok'); await reloadProject(); }));
   $('#pSave').onclick = async () => {
     const board = $('#pBoard').value.trim();
     if (!board) { toast('The board needs a name', 'err'); return; }
@@ -1623,6 +1631,9 @@ function renderPlan(body) {
   $('#addBoard').onclick = async () => { const id = await call('board_add', { project_id: pid, serial: $('#newBoard').value }); S.boardId = id; await reloadProject(); };
 
   const assign = async (ids, userId) => {
+    const mach = ids.filter(id => (S.P.lineById.get(id) || {}).pnp);
+    ids = ids.filter(id => !mach.includes(id));
+    if (mach.length) toast(`${mach.length} row${mach.length > 1 ? 's go' : ' goes'} to the PnP machine and stay${mach.length > 1 ? '' : 's'} with it`);
     if (!ids.length) return;
     await call('assign', { project_id: pid, line_ids: ids, user_id: userId ? +userId : null });
     S.picked.clear(); await reloadProject();
@@ -1646,7 +1657,7 @@ function renderPlan(body) {
     } else cb.checked ? S.picked.add(id) : S.picked.delete(id);
     S.lastPick = id; updPick();
   }));
-  $('#pickAll').onclick = ev => { lines.forEach(l => (ev.target.checked ? S.picked.add(l.id) : S.picked.delete(l.id))); $$('[data-pick]').forEach(c => (c.checked = ev.target.checked)); updPick(); };
+  $('#pickAll').onclick = ev => { lines.filter(l => !l.pnp).forEach(l => (ev.target.checked ? S.picked.add(l.id) : S.picked.delete(l.id))); $$('[data-pick]').forEach(c => (c.checked = ev.target.checked)); updPick(); };
   pickBtn.onclick = () => assign([...S.picked], $('#rUser').value);
   updPick();
 }
