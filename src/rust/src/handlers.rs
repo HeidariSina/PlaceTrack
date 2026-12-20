@@ -328,6 +328,7 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
                   WHERE b.project_id = p.id AND pl.status = 'placed' AND pa.dnp = 0 AND pa.side = 1) AS nplaced_bottom,
                (SELECT COUNT(*) FROM lines WHERE project_id = p.id) AS nlines,
                (SELECT COUNT(*) FROM boards WHERE project_id = p.id) AS nboards,
+               (SELECT GROUP_CONCAT(serial, '|') FROM boards WHERE project_id = p.id) AS serials,
                (SELECT COUNT(*) FROM placements pl JOIN boards b ON b.id = pl.board_id JOIN parts pa ON pa.id = pl.part_id
                   WHERE b.project_id = p.id AND pl.status = 'placed' AND pa.dnp = 0) AS nplaced,
                (SELECT COUNT(*) FROM placements pl JOIN boards b ON b.id = pl.board_id WHERE b.project_id = p.id AND pl.status = 'problem') AS nproblem,
@@ -430,8 +431,21 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
             };
             c.execute("UPDATE projects SET folder_id = ?2 WHERE id = ?1", params![id, folder]).map_err(e)?;
             let ts = now();
-            for k in 2..=count {
-                c.execute("INSERT INTO boards(project_id, serial, created) VALUES(?1, ?2, ?3)", params![id, format!("Assembly {k}"), ts]).map_err(e)?;
+            // serial numbers (S/N 2, S/N 3 …) when given, otherwise "Assembly 1, 2 …"
+            let serials: Vec<String> = a
+                .get("serials")
+                .and_then(|v| v.as_array())
+                .map(|v| v.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).take(500).collect())
+                .unwrap_or_default();
+            if let Some(first) = serials.first() {
+                c.execute("UPDATE boards SET serial = ?2 WHERE project_id = ?1", params![id, first]).map_err(e)?;
+                for sn in &serials[1..] {
+                    c.execute("INSERT INTO boards(project_id, serial, created) VALUES(?1, ?2, ?3)", params![id, sn, ts]).map_err(e)?;
+                }
+            } else {
+                for k in 2..=count {
+                    c.execute("INSERT INTO boards(project_id, serial, created) VALUES(?1, ?2, ?3)", params![id, format!("Assembly {k}"), ts]).map_err(e)?;
+                }
             }
             Ok(json!({ "id": id, "missing": check.0, "extra": check.1, "sides": sides }))
         }
@@ -616,8 +630,13 @@ fn with_db(c: &mut Connection, me: Option<i64>, name: &str, a: &Value) -> R {
             let pid = i(a, "project_id")?;
             let serial = s(a, "serial");
             let serial = if serial.is_empty() {
-                let n: i64 = c.query_row("SELECT COUNT(*) FROM boards WHERE project_id = ?1", [pid], |r| r.get(0)).map_err(e)?;
-                format!("Assembly {}", n + 1)
+                // next serial number if the boards use S/N, otherwise Assembly n
+                let all: Vec<String> = c.prepare("SELECT serial FROM boards WHERE project_id = ?1").map_err(e)?.query_map([pid], |r| r.get(0)).map_err(e)?.filter_map(|r| r.ok()).collect();
+                let sn: Vec<i64> = all.iter().filter_map(|x| x.strip_prefix("S/N ").and_then(|n| n.trim().parse().ok())).collect();
+                match sn.iter().max() {
+                    Some(m) => format!("S/N {}", m + 1),
+                    None => format!("Assembly {}", all.len() + 1),
+                }
             } else {
                 serial
             };
@@ -1062,6 +1081,19 @@ mod tests {
         call(&mut c, Some(alex), "place", json!({"board_id": board_id, "part_ids": of_line(21), "status": "placed"}));
         call(&mut c, Some(alex), "place", json!({"board_id": board_id, "part_ids": [of_line(23)[0]], "status": "problem", "note": "pin 3 bent"}));
         // a planned and an archived project for the home page
+        // serial numbers: an EM build with S/N 1, an FM build with S/N 2-3; ＋ adds the next S/N
+        let em = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg"), "model": "EM", "serials": ["S/N 1"]}))["id"].as_i64().unwrap();
+        let fm = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg"), "model": "FM", "serials": ["S/N 2", "S/N 3"]}))["id"].as_i64().unwrap();
+        call(&mut c, Some(sina), "board_add", json!({"project_id": fm, "serial": ""}));
+        let sn = |c: &mut Connection, id: i64| call(c, None, "project", json!({"id": id}))["boards"].as_array().unwrap().iter().map(|b| b["serial"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(sn(&mut c, em), ["S/N 1"]);
+        assert_eq!(sn(&mut c, fm), ["S/N 2", "S/N 3", "S/N 4"]);
+        let listed = call(&mut c, None, "projects", json!({}));
+        let row = listed.as_array().unwrap().iter().find(|p| p["id"] == fm).unwrap();
+        assert_eq!(row["model"], "FM");
+        assert_eq!(row["serials"], "S/N 2|S/N 3|S/N 4");
+        call(&mut c, Some(sina), "project_delete", json!({"id": em}));
+        call(&mut c, Some(sina), "project_delete", json!({"id": fm}));
         let pl = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg")}))["id"].as_i64().unwrap();
         call(&mut c, Some(sina), "project_update", json!({"id": pl, "name": "Adaptor", "revision": "Rev B", "target_date": "2027-01-15", "notes": ""}));
         let old = call(&mut c, Some(sina), "import_project", json!({"ipc": concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Adaptor.cvg")}))["id"].as_i64().unwrap();

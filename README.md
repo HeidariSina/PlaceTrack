@@ -2,16 +2,17 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.4.0** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.4.1** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
 
 ## New project
 
-**＋ New project** asks for the **project name**, the **board name**, the **board version** and how many
-**assemblies** you build of it (one board can be assembled 3 times: each assembly is tracked on its own and can
-be renamed to a serial number). Then drop the two files onto their cards, or click a card to browse.
+**＋ New board** asks for the **project**, the **board name**, the **board version**, the **model** (BB / EM / FM)
+and the **serial numbers** of this build, e.g. `1`, `2-3` or `1, 4, 7`: each S/N is one physical board, tracked on
+its own. Builds of the same board can come at different times (say an EM with S/N 1, later an FM with S/N 2-3);
+the dialog suggests the next free S/N and warns if one is already used. Then drop the two files onto their cards, or click a card to browse.
 
 ## Two files per project
 
@@ -46,7 +47,7 @@ left, grouped in assembly, planned, assembled; click one to see it on the right:
 parts in green, progress, BOM rows, parts per board, assemblies, problems, target date, who does what and recent
 activity. Double-click a card (or the board), or press **Assemble ▶**, to open it. **Drag** a board card up or down
 to reorder, or onto a project in the bar that appears at the bottom to move it there. Add a board with
-**＋ New board**: pick the project (or type a new name), board name, version, number of assemblies, then the order BOM
+**＋ New board**: pick the project (or type a new name), board name, version, model, serial numbers, then the order BOM
 and the IPC-2581 file.
 
 - **Planned:** set a target date and notes, add one board per serial number, and assign rows to people
@@ -95,6 +96,8 @@ after the second side, 12–15. **Later** skips a step; you can answer it in the
 what PlaceTrack logged (parts placed per side and by whom). The second side is marked *not needed* on one-sided boards; final cleaning always
 counts. The reflow profile class follows the board's **model**, chosen when the board is created (BB / Prototype → Class 2, EM → Class 3, FM → Class 4), and can be changed per assembly. Each signature has a date, which starts as the assembly date. Ref is filled in as
 `EMM-<project>-KIP-2-<board>`, e.g. `EMM-ADA-KIP-2-AT-C-S-LV`, and can be changed.
+
+In the board's top bar, **KIP-2 needs your input · n** shows how many items are still open (click it to go there); once all are answered it becomes **📄 Generate report**.
 
 **📄 Generate report** (in the KIP-2 tab, and next to Reopen / Open archive once a board is assembled) asks where
 to save — the Desktop by default — and writes the filled-in form as an A4 PDF, ready to print and sign.
@@ -145,6 +148,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.4.1 | 2026-12-20 | Serial numbers instead of a number of assemblies (`1`, `2-3`, `1, 4, 7`), next free S/N suggested, duplicates warned; top bar shows **Generate report** when every KIP-2 item is answered, otherwise **KIP-2 needs your input** with the count; model buttons in the Plan tab no longer overflow |
 | 0.4.0 | 2026-12-20 | KIP-2 checklist per assembly (one page, Yes/No with reasons, action items) and an A4 PDF report with signature dates; KIP-2 steps pop up during assembly (incoming inspection, solder paste, reflow after each side, second side); board model BB / EM / FM chosen when the board is created, sets the reflow class; right-click menu on project and board cards (delete is there); Start assembly opens the board |
 | 0.3.0 | 2026-12-19 | Data in a `DB` folder next to `bin\` as two databases: `projects.db` (projects, boards, who placed what) and `settings.db` (this PC); nothing in %APPDATA% any more; the old `data\placetrack.db` and settings move there on the first start |
 | 0.2.4 | 2026-12-19 | The selected button in a button group (Settings, board filter) shows its full border |

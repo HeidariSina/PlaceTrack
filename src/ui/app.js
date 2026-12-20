@@ -15,6 +15,16 @@ const SIDE = ['TOP', 'BOTTOM'];
 const MODELS = [['BB', 'BB / Prototype'], ['EM', 'EM'], ['FM', 'FM']];
 const MODEL_CLASS = { BB: '2', EM: '3', FM: '4' };
 const modelSeg = (id, cur, dis = '') => `<div class="seg model-seg" id="${id}">${MODELS.map(([k, l]) => `<button type="button" data-m="${k}" class="${cur === k ? 'on' : ''}" ${dis}>${l}</button>`).join('')}</div>`;
+/** "1" · "2-3" · "1, 4, 7" · "A12" → ['S/N 1', …] */
+function parseSerials(txt) {
+  const out = [];
+  for (const t of String(txt).split(/[,;\s]+/).map(x => x.trim().replace(/^S\/?N:?/i, '')).filter(Boolean)) {
+    const m = t.match(/^(\d+)-(\d+)$/);
+    if (m) { const a = +m[1], b = +m[2]; if (b < a || b - a > 499) return []; for (let k = a; k <= b; k++) out.push('S/N ' + k); }
+    else out.push('S/N ' + t);
+  }
+  return [...new Set(out)].slice(0, 500);
+}
 const modelChip = p => (p.model ? `<span class="model m-${p.model}">${esc(p.model)}</span>` : '');
 const fileName = p => (p || '').split(/[\\/]/).pop();
 
@@ -691,7 +701,7 @@ function kipAsk({ boards, board, title, intro, items, go, later = 'Later', cance
   let bid = board;
   return new Promise(resolve => {
     let done = false;
-    const finish = v => { if (!done) { done = true; S.kipOpen = false; resolve(v); } };
+    const finish = v => { if (!done) { done = true; S.kipOpen = false; resolve(v); updateKipBtn(); } };
     S.kipOpen = true;
     modal(`<h2>${esc(title)}</h2>
       <div class="dim">${esc(intro)}</div>
@@ -812,8 +822,8 @@ function openImport(folder, files) {
       <div class="field"><label>Board name</label><input id="fBoard" placeholder="from the IPC-2581 file"></div>
       <div class="field"><label>Board version</label><input id="fRev" placeholder="e.g. Rev B, V1.2"></div>
       <div class="field" style="grid-column:1/-1"><label>Model <span class="faint">· what this build is for; sets the reflow class in KIP-2</span></label>${modelSeg('fModel', '')}</div>
-      <div class="field"><label>Assemblies <span class="faint">· how many boards you build</span></label>
-        <div class="stepper"><button id="stMinus" tabindex="-1">−</button><input id="fCount" type="number" min="1" max="500" value="1"><button id="stPlus" tabindex="-1">＋</button></div></div>
+      <div class="field"><label>Serial numbers (S/N) <span class="faint">· the boards in this build</span></label>
+        <input id="fSn" placeholder="e.g. 1  ·  2-3  ·  1, 4, 7" autocomplete="off"><div class="sn-hint faint" id="fSnHint"></div></div>
     </div>
     <div class="dropcards">
       <div class="dropcard xls" id="cBom" tabindex="0">
@@ -858,7 +868,7 @@ function openImport(folder, files) {
       let r;
       try { r = await api('bom_check', { ipc: F.usePnp ? '' : F.ipc, pnp: F.usePnp ? F.pnp : '', bom: F.bom }); }
       catch (err) { $('#check', box).innerHTML = `<div class="banner bad">${esc(err)}</div>`; $('#doImp', box).disabled = true; return; }
-      if (!F.boardTouched && r.name) $('#fBoard', box).value = r.name;
+      if (!F.boardTouched && r.name) { $('#fBoard', box).value = r.name; if (S.snPaint) S.snPaint(); }
       const list = (a, n = 40) => esc(a.slice(0, n).join(', ')) + (a.length > n ? ` … (+${a.length - n})` : '');
       $('#check', box).innerHTML = `<div class="checkbox">
         <div><b>${r.lines}</b> BOM rows · <b>${r.parts}</b> parts on the board (<b>${r.top}</b> top, <b>${r.bottom}</b> bottom)${F.bom ? '' : ' <span class="faint">· no order BOM yet: the BOM inside the drawing file would be used</span>'}</div>
@@ -888,9 +898,28 @@ function openImport(folder, files) {
     $('#swPnp', box).onclick = ev => { ev.preventDefault(); ev.stopPropagation(); F.usePnp = !F.usePnp; check(); };
     $('#fName', box).oninput = () => (F.nameTouched = true);
     $('#fBoard', box).oninput = () => (F.boardTouched = true);
-    const cnt = $('#fCount', box);
-    $('#stMinus', box).onclick = () => (cnt.value = Math.max(1, (+cnt.value || 1) - 1));
-    $('#stPlus', box).onclick = () => (cnt.value = Math.min(500, (+cnt.value || 1) + 1));
+    // serial numbers: suggest the next free one of this board, warn about ones already used
+    const snIn = $('#fSn', box);
+    let snTouched = false;
+    const usedSn = () => {
+      const f = S.folders.find(x => x.name.toLowerCase() === $('#fName', box).value.trim().toLowerCase());
+      const b = $('#fBoard', box).value.trim().toLowerCase();
+      return new Set(S.projects.filter(p => f && p.folder_id === f.id && (p.board_name || p.name).toLowerCase() === b)
+        .flatMap(p => (p.serials || '').split('|')).filter(Boolean));
+    };
+    const snPaint = () => {
+      const used = usedSn();
+      if (!snTouched) {
+        const nums = [...used].map(x => +(x.match(/^S\/N (\d+)$/) || [])[1]).filter(n => n > 0);
+        snIn.value = String(nums.length ? Math.max(...nums) + 1 : 1);
+      }
+      const sns = parseSerials(snIn.value), dup = sns.filter(x => used.has(x));
+      $('#fSnHint', box).innerHTML = !snIn.value.trim() ? '' : !sns.length ? '<span class="bad">Not a serial number</span>'
+        : `${sns.length} board${sns.length > 1 ? 's' : ''}: ${esc(sns.slice(0, 6).join(', '))}${sns.length > 6 ? ' …' : ''}${dup.length ? ` · <span class="bad">already used for this board: ${esc(dup.join(', '))}</span>` : ''}`;
+    };
+    snIn.oninput = () => { snTouched = true; snIn.classList.remove('need'); snPaint(); };
+    box.addEventListener('input', ev => { if (ev.target.id === 'fName' || ev.target.id === 'fBoard') snPaint(); });
+    S.snPaint = snPaint; snPaint();
 
     // drag and drop: onto a card, or anywhere (then the file type decides)
     const cardAt = (x, y) => Object.keys(card).find(k => { const r = card[k].getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; });
@@ -913,6 +942,7 @@ function openImport(folder, files) {
     $('#doImp', box).onclick = async () => {
       const fn = $('#fName', box);
       if (!fn.value.trim()) { toast('Choose the project this board belongs to', 'err'); fn.focus(); fn.classList.add('need'); return; }
+      if (!parseSerials(snIn.value).length) { toast('Enter the serial number(s), e.g. 1 or 2-3', 'err'); snIn.focus(); snIn.classList.add('need'); return; }
       const mOn = $('#fModel .on', box);
       if (!mOn) { toast('Choose the model: BB / Prototype, EM or FM', 'err'); $('#fModel', box).classList.add('need'); return; }
       $('#doImp', box).disabled = true;
@@ -920,7 +950,7 @@ function openImport(folder, files) {
         const r = await call('import_project', {
           ipc: F.usePnp ? '' : F.ipc, pnp: F.usePnp ? F.pnp : '', bom: F.bom,
           folder: $('#fName', box).value.trim(), board_name: $('#fBoard', box).value.trim(), revision: $('#fRev', box).value.trim(), model: mOn.dataset.m,
-          assemblies: Math.max(1, +cnt.value || 1),
+          serials: parseSerials(snIn.value),
         });
         close(); toast('Board added', 'ok'); openProject(r.id, 'plan');
       } catch { $('#doImp', box).disabled = false; }
@@ -1029,8 +1059,8 @@ function renderProject() {
   const st = boardStats();
   const next = {
     planned: `<button class="primary" data-state="assembly">Start assembly ▶</button>`,
-    assembly: `<button data-state="planned" title="Back to planned">◀ Planned</button><button class="ok" data-state="done">Mark assembled ✓</button>`,
-    done: `<button data-state="assembly">Reopen</button><button class="primary" id="pPdf" title="The filled-in KIP-2 form of this assembly as a PDF">📄 Generate report</button>`,
+    assembly: `<button data-state="planned" title="Back to planned">◀ Planned</button><span id="pKip"></span><button class="ok" data-state="done">Mark assembled ✓</button>`,
+    done: `<button data-state="assembly">Reopen</button><span id="pKip"></span>`,
   }[p.state];
   main.innerHTML = `<div class="proj">
     <div class="proj-bar">
@@ -1048,9 +1078,24 @@ function renderProject() {
   setCrumbs([{ name: 'Projects', go: () => showFolders() }, { name: pf ? pf.name : 'Not in a project', go: () => showHome(false, p.folder_id || 0) }, { name: pTitle(p) + (p.revision ? ' ' + p.revision : '') }]);
   $$('[data-tab]').forEach(b => (b.onclick = () => { S.tab = b.dataset.tab; renderProject(); }));
   $$('[data-state]').forEach(b => (b.onclick = () => cardAction(p.id, { assembly: p.state === 'done' ? 'reopen' : 'start', done: 'finish', planned: 'back' }[b.dataset.state])));
-  if ($('#pPdf')) $('#pPdf').onclick = () => kipReport(p.id, S.boardId);
+  updateKipBtn();
   $('#boardSel').onchange = async ev => { S.boardId = +ev.target.value; S.undo = []; await loadPlacements(); renderProject(); };
   renderTab();
+}
+
+/** top bar: "Generate report" once every KIP-2 item of this assembly is answered, otherwise what is still open */
+async function updateKipBtn() {
+  if (!$('#pKip') || !S.P) return;
+  const p = S.P.project, bid = S.boardId;
+  const rows = await call('kip', { board_id: bid });
+  const el = $('#pKip'); if (!el || !S.P || S.P.project.id !== p.id || S.boardId !== bid) return;
+  const A = new Map(rows.map(r => [r.item, r.answer]));
+  const need = KIP_ITEMS.filter(it => !(it.sec.side === 2 && !twoSided() && !it.always));
+  const open = need.filter(it => !A.get(it.id)).length;
+  el.innerHTML = open
+    ? `<button class="kip-need" title="${open} of ${need.length} KIP-2 items still need an answer for ${esc((S.P.boards.find(b => b.id === bid) || {}).serial || '')}">✎ KIP-2 needs your input · ${open}</button>`
+    : `<button class="primary" title="Every KIP-2 item is answered: the filled-in form as a PDF">📄 Generate report</button>`;
+  $('button', el).onclick = () => { if (open) { S.tab = 'kip'; renderProject(); } else kipReport(p.id, bid); };
 }
 
 function renderTab() {
@@ -1477,7 +1522,7 @@ function renderPlan(body) {
         <div class="hint">BOM: ${esc(fileName(p.bom_file) || '(from the drawing file)')}<br>Drawing: ${esc(fileName(p.source_file))} · ${fmtDate(p.created)}</div>
         ${ro ? '' : `<button id="pBom" title="Load a new version of the order BOM; placed parts stay placed">Replace BOM…</button>`}
       </div>
-      <div class="box"><h3>Assemblies</h3><div class="hint">One entry per physical board you build, so each one's progress is tracked separately. Rename them to serial numbers if you like.</div>
+      <div class="box"><h3>Assemblies</h3><div class="hint">One entry per physical board (serial number), so each one's progress and KIP-2 are tracked separately. ＋ adds the next S/N.</div>
         <div class="blist">${boards.map(b => `<div class="brow" data-b="${b.id}"><input value="${esc(b.serial)}" ${ro ? 'disabled' : ''}>${ro ? '' : `<button class="ghost danger" data-del title="Remove board">✕</button>`}</div>`).join('')}</div>
         ${ro ? '' : `<div class="brow"><input id="newBoard" placeholder="Name or serial (optional)"><button id="addBoard">Add assembly</button></div>`}
       </div>
@@ -1871,6 +1916,7 @@ async function renderKip(body) {
   $('#kRef', body).onchange = ev => set('_ref', ev.target.value.trim() === kipRef(p) ? '' : ev.target.value.trim());
   $$('[data-c]', body).forEach(b => (b.onclick = async () => { await set('_class', b.dataset.c); renderKip(body); }));
   $('#kPdf', body).onclick = () => kipReport(pid, bid);
+  updateKipBtn();
 }
 
 /** the filled-in form as a printable page */

@@ -566,5 +566,12 @@ input.need { border-color: var(--bad) !important; box-shadow: 0 0 0 2px color-mi
 .model.m-BB { color: #9aa1ad; }
 .model.m-EM { color: #ffb454; }
 .model.m-FM { color: #ff6b8b; }
-.model-seg button { min-width: 110px; }
+.model-seg { display: flex; width: 100%; }
+.model-seg button { flex: 1; min-width: 0; white-space: nowrap; padding-left: 6px; padding-right: 6px; }
 .seg.need { outline: 2px solid var(--bad); outline-offset: 2px; border-radius: 8px; }
+.sn-hint { font-size: 12px; margin-top: 4px; min-height: 16px; }
+.sn-hint .bad { color: var(--bad); }
+
+.kip-need { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+.kip-need:hover { background: color-mix(in srgb, var(--warn) 18%, transparent); }
+#pKip:empty { display: none; }
