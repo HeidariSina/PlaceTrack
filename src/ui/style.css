@@ -576,3 +576,5 @@ input.need { border-color: var(--bad) !important; box-shadow: 0 0 0 2px color-mi
 .kip-need { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .kip-need:hover { background: color-mix(in srgb, var(--warn) 18%, transparent); }
 #pKip:empty { display: none; }
+
+.pin1-dot, .lg-pin1 { display: inline-block; width: 9px; height: 9px; border-radius: 50% !important; background: #22e3ff !important; box-shadow: 0 0 0 1px #000; vertical-align: 0; }

@@ -17,6 +17,7 @@ const COL = {
   problemEdge: '#ffb347',
   doneEdge: '#3ee08a',
   dnp: 'rgba(190,120,255,0.30)',
+  pin1: '#22e3ff',
   dnpEdge: '#c792ff',
   sel: '#ffd166',
 };
@@ -58,6 +59,7 @@ class BoardView {
     this.colorByUser = false;
     this.showFab = true;
     this.showLabels = true;
+    this.pin1 = 'off'; // 'all' | 'row' | 'off': mark pin 1 of polarised parts
     this.labelScale = 1;
     this.g = null;
     this._raf = 0;
@@ -65,7 +67,7 @@ class BoardView {
 
   setGeometry(g) {
     this.g = g;
-    const side = () => ({ silk: new Map(), silkFill: [], fab: new Map(), pads: new Path2D(), padsBy: new Map() });
+    const side = () => ({ silk: new Map(), silkFill: [], fab: new Map(), pads: new Path2D(), padsBy: new Map(), pins: new Map() });
     this.side = [side(), side()];
     this.outline = new Path2D();
     for (const ring of g.outline || []) ringPath(this.outline, ring);
@@ -88,6 +90,11 @@ class BoardView {
       addPad(sd.pads, p);
       let rp = sd.padsBy.get(p.r); if (!rp) sd.padsBy.set(p.r, (rp = new Path2D()));
       addPad(rp, p);
+      // pins per part: how many, and where pin 1 is (1, or A1 on BGAs)
+      let pi = sd.pins.get(p.r); if (!pi) sd.pins.set(p.r, (pi = { names: new Set(), p1: null }));
+      pi.names.add(p.p);
+      const n = String(p.p).toUpperCase();
+      if ((n === '1' || (n === 'A1' && !(pi.p1 && pi.p1.n === '1'))) && !(pi.p1 && pi.p1.n === '1')) pi.p1 = { n, x: p.x, y: p.y, w: p.w, h: p.h };
     }
     this.parts = new Map();
     for (const p of g.parts || []) {
@@ -342,6 +349,26 @@ class BoardView {
       if (ctx.measureText(q.r).width > w * 0.95) continue;
       ctx.fillStyle = dnp ? COL.dnpEdge : hl.size ? 'rgba(200,205,214,0.35)' : 'rgba(225,229,235,0.75)';
       ctx.fillText(q.r, X, Y);
+    }
+    // pin 1: a cyan dot on the pin-1 pad of ICs, diodes, LEDs and other polarised parts
+    if (this.pin1 !== 'off' && this.opts.polar) {
+      for (const q of this.parts.values()) {
+        if (q.s !== p.side) continue;
+        const on = hl.has(q.r) || q.r === this.selRef;
+        if (this.pin1 === 'row' && !on) continue;
+        const pi = S.pins.get(q.r); if (!pi || !pi.p1) continue;
+        if ((st.get(q.r) || {}).st === 'dnp') continue;
+        const np = [...pi.names].filter(n => n !== '0').length;
+        if (np < 2 || (np === 2 && !this.opts.polar(q.r))) continue;
+        const [ax, ay] = this.toScreen(p, q.bb[0], q.bb[1]), [bx, by] = this.toScreen(p, q.bb[2], q.bb[3]);
+        if (Math.max(Math.abs(bx - ax), Math.abs(by - ay)) < 10) continue; // too small to see
+        const [X, Y] = this.toScreen(p, pi.p1.x, pi.p1.y);
+        const padPx = Math.min(pi.p1.w, pi.p1.h) * p.s;
+        const r = Math.max(on ? 4.5 : 3.5, Math.min(on ? 8 : 6, padPx * 0.45 + (on ? 2 : 0)));
+        ctx.beginPath(); ctx.arc(X, Y, r, 0, Math.PI * 2);
+        ctx.fillStyle = COL.pin1; ctx.fill();
+        ctx.lineWidth = on ? 2 : 1.2; ctx.strokeStyle = on ? '#fff' : 'rgba(0,0,0,0.85)'; ctx.stroke();
+      }
     }
     const pill = (q, color) => {
       const [ax, ay] = this.toScreen(p, q.bb[0], q.bb[1]);

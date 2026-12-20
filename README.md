@@ -2,7 +2,7 @@
 
 **Hand assembly of PCBs, row by row from the order BOM, one side at a time.**
 
-**Version 0.4.2** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
+**Version 0.5.0** (in development) · Windows · Rust + Tauri · works offline · shared database on a network folder for the team
 
 PlaceTrack shows where every part goes on the board, works through your order BOM one row at a time
 (top side, then bottom side), and records who placed what.
@@ -83,6 +83,11 @@ and the IPC-2581 file.
 
 **Right-click** a project card or a board card for its menu: open, add a board, rename, generate the report, delete.
 
+**Pin 1 marker**: a cyan dot on pin 1 of ICs, transistors, connectors, diodes, LEDs and polarised caps, taken from
+the pad numbers in the IPC-2581 file, so it shows even where the silkscreen dot was removed for solder-mask
+clearance. Settings → *Pin 1 marker*: all parts, only the selected row, or off. Two-pin parts get it only when they
+are polarised (designator D…/LED…, or diode / LED / tantalum / electrolytic in the BOM).
+
 ## KIP-2 checklist and report
 
 Every assembly (physical board) has its own **KIP-2** tab: the company checklist EMM-PRJ-KIP-2 on one page —
@@ -148,6 +153,7 @@ Still in development.
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.5.0 | 2026-12-20 | Pin 1 marker: a cyan dot on pin 1 of ICs, transistors, connectors and polarised parts, from the pad numbers (shows even without a silkscreen dot); Settings: all parts, selected row or off |
 | 0.4.2 | 2026-12-20 | Placing never takes a part off again (↺ Clear or Ctrl+Z do that); not-fitted (DNP) parts shown in purple with a cross; KIP-2 pop-ups don't close on a click beside them; Plan panel fields fit (target date no longer pushes it sideways) |
 | 0.4.1 | 2026-12-20 | Serial numbers instead of a number of assemblies (`1`, `2-3`, `1, 4, 7`), next free S/N suggested, duplicates warned; top bar shows **Generate report** when every KIP-2 item is answered, otherwise **KIP-2 needs your input** with the count; model buttons in the Plan tab no longer overflow |
 | 0.4.0 | 2026-12-20 | KIP-2 checklist per assembly (one page, Yes/No with reasons, action items) and an A4 PDF report with signature dates; KIP-2 steps pop up during assembly (incoming inspection, solder paste, reflow after each side, second side); board model BB / EM / FM chosen when the board is created, sets the reflow class; right-click menu on project and board cards (delete is there); Start assembly opens the board |

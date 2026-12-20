@@ -25,6 +25,14 @@ function parseSerials(txt) {
   }
   return [...new Set(out)].slice(0, 500);
 }
+/** two-pin parts where the direction matters: diodes, LEDs, tantalum / electrolytic caps */
+function isPolar(ref) {
+  if (/^(D|LED|ZD|CR|VD|TVS)\d/i.test(ref)) return true;
+  const part = S.P && S.P.partByRef.get(ref); const l = part && S.P.lineById.get(part.line_id);
+  if (!l) return false;
+  return /\b(tant|tantal|polym|polar|elko|electrolytic|alu(minium)?[- ]?el|led|diode|schottky|zener|tvs|sod-?\d|do-?2\d\d|sm[abc]\b|powerdi|esd)/i
+    .test(`${l.footprint} ${l.description} ${l.value} ${l.part_number}`);
+}
 const modelChip = p => (p.model ? `<span class="model m-${p.model}">${esc(p.model)}</span>` : '');
 const fileName = p => (p || '').split(/[\\/]/).pop();
 
@@ -38,7 +46,7 @@ const S = {
 };
 
 // per-PC preferences (Settings → This PC) and shared rules (Settings → Rules for everyone)
-const PREF_DEFAULTS = { startSide: 'top', autoNext: true, zoomToRow: true, labels: true, labelSize: 'm', sideBySide: false, showFab: true };
+const PREF_DEFAULTS = { startSide: 'top', autoNext: true, zoomToRow: true, labels: true, labelSize: 'm', sideBySide: false, showFab: true, pin1: 'all' };
 const pref = k => (S.settings && S.settings.prefs && k in S.settings.prefs ? S.settings.prefs[k] : PREF_DEFAULTS[k]);
 async function setPref(k, v) { S.settings.prefs = await call('prefs_set', { prefs: { [k]: v } }); }
 const CONFIG_DEFAULTS = { assignRule: 'ask', problemNote: 'optional' };
@@ -1138,7 +1146,7 @@ function renderAssemble(body) {
         <button id="byUser" title="Color placed parts by the person who placed them">Color by person</button>
         <button id="fabT" title="Show the assembly drawing layer">Assembly layer</button>
         <div class="spacer"></div>
-        <div class="legend"><span><i style="background:#ff4848"></i>to place</span><span><i style="background:#2ecc71"></i>placed</span><span><i style="background:#ff9f1c"></i>problem</span><span><i style="background:#c792ff"></i>not fitted (DNP)</span></div>
+        <div class="legend"><span><i style="background:#ff4848"></i>to place</span><span><i style="background:#2ecc71"></i>placed</span><span><i style="background:#ff9f1c"></i>problem</span><span><i style="background:#c792ff"></i>not fitted (DNP)</span><span><i class="lg-pin1"></i>pin 1</span></div>
       </div>
       <div class="canvas-wrap"><canvas id="cv"></canvas></div>
       <div class="linebar" id="lineBar"></div>
@@ -1172,6 +1180,7 @@ function renderAssemble(body) {
       },
       onToggle: ref => { const part = S.P.partByRef.get(ref); if (part && !part.dnp) togglePart(part.id); },
       onHover: (ref, ev) => showTip(ref, ev),
+      polar: ref => isPolar(ref),
     });
     S.bv.setGeometry(S.P.geometry || { bbox: [0, 0, 10, 10], parts: [], pads: [], outline: [] });
     S.bv.colorByUser = S.P.project.state === 'done';
@@ -1179,6 +1188,7 @@ function renderAssemble(body) {
   const bv = S.bv;
   bv.showFab = pref('showFab');
   bv.showLabels = pref('labels');
+  bv.pin1 = pref('pin1');
   bv.labelScale = { s: 0.8, m: 1, l: 1.35 }[pref('labelSize')] || 1;
   bv.mode = pref('sideBySide') && S.bv.hasBottom ? 'both' : (S.side ? 'bottom' : 'top');
   bv.attach($('#cv'));
@@ -1697,6 +1707,7 @@ function renderSettings() {
       <div class="setrow"><div>After a row is placed</div>${seg('autoNext', [[true, 'Go to the next row'], [false, 'Stay on the row']], pref('autoNext'))}</div>
       <div class="setrow"><div>Designators on the board</div>${seg('labelSize', [['s', 'Small'], ['m', 'Medium'], ['l', 'Large']], pref('labelSize'))}</div>
       ${sw('labels', 'Show designators on all parts', 'Off: only the parts of the selected row are labelled.')}
+      <div class="setrow"><div>Pin 1 marker <span class="pin1-dot"></span><small>A cyan dot on pin 1 of ICs, diodes, LEDs and other polarised parts, from the pad numbers (works even when the silkscreen dot was removed).</small></div>${seg('pin1', [['all', 'All parts'], ['row', 'Selected row'], ['off', 'Off']], pref('pin1'))}</div>
       ${sw('zoomToRow', 'Move the board to the selected row', 'When the row is off screen.')}
       ${sw('sideBySide', 'Show top and bottom side by side', 'Off: one big view of the side you are assembling.')}
       ${sw('showFab', 'Show the assembly layer (part outlines from Altium)')}
